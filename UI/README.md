@@ -32,7 +32,19 @@ Window:AddConfigTab()
 Window:AddAppearanceTab()
 ```
 
-Icons are [Lucide](https://lucide.dev) names. `discord` and `github` work too.
+## Icons
+
+Every `Icon` takes a [Lucide](https://lucide.dev) name or a Solar name:
+
+```lua
+Icon = "house"
+Icon = "solar:home-smile-bold"
+Icon = "solar:home-smile-linear"
+```
+
+Solar has six styles: `bold`, `bold-duotone`, `broken`, `line-duotone`, `linear` and `outline`. Without a style it uses `bold`. Find names on [Icônes](https://icones.js.org/collection/solar). Icons are drawn in one color, so duotone shows two strengths of it. The Solar list is only downloaded when a script uses it.
+
+`discord`, `github` and asset ids work too.
 
 ## Window
 
@@ -80,10 +92,7 @@ local tab = Window:Tab({Title = "Main", Icon = "house", Color = Color3.fromHex("
 local section = tab:Section({
 	Title = "Farming",
 	Description = "Small text below the section",
-	Collapsible = true,
-	Folded = false,
 })
-section:SetFolded(true)
 ```
 
 Tabs are built when they are opened. Controls in unopened tabs still work, so you can read `Value` and call `Set` at any time.
@@ -212,7 +221,7 @@ text:Set("Goodbye")
 
 ## Keybinds
 
-Players can right-click any switch, button or dropdown and press a key. Backspace removes it and Escape cancels. Right-clicking the key of a switch changes between toggle and hold. Keys are remembered.
+Players can right-click any switch, button or dropdown and press a key. Backspace removes it and Escape cancels. Tapping a key opens a menu to change it, remove it or switch between toggle and hold. Keys are remembered.
 
 You can set one in code with `Window:SetKeybind(element, "F", "Toggle")`. Use `nil` as the key to remove it.
 
@@ -325,4 +334,4 @@ The text in your script is the key. The language follows Roblox, and players can
 
 ## License
 
-MIT. Keep the three `LICENSE` files with the code. Icons are from Lucide (ISC).
+MIT. Keep the three `LICENSE` files with the code. Icons are from [Lucide](https://github.com/lucide-icons/lucide) (ISC) and [Solar](https://icones.js.org/collection/solar) by 480 Design (CC BY 4.0), uploaded to Roblox by [Footagesus/Icons](https://github.com/Footagesus/Icons) (MIT).

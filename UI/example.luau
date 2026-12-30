@@ -26,7 +26,8 @@ local COLORS = {
 }
 local DOCS = {
 	{"Window", 'Library:CreateWindow({\n    Title = "My Script",\n    Folder = "MyScript",\n    AutoSave = true,\n    LiquidGlass = true,\n})'},
-	{"Tab and Section", 'local tab = Window:Tab({Title = "Main", Icon = "house"})\nlocal section = tab:Section({\n    Title = "Farming",\n    Collapsible = true,\n})'},
+	{"Tab and Section", 'local tab = Window:Tab({Title = "Main", Icon = "house"})\nlocal section = tab:Section({\n    Title = "Farming",\n})'},
+	{"Icons", 'Icon = "house"\nIcon = "solar:home-smile-bold"\nIcon = "solar:home-smile-bold-duotone"'},
 	{"Switch", 'section:Switch({\n    Title = "Auto Farm",\n    Status = true,\n    Keybind = Enum.KeyCode.F,\n    Callback = function(on) end,\n})'},
 	{"Slider", 'section:Slider({\n    Title = "Speed",\n    Min = 16, Max = 200, Step = 1,\n    Default = 50,\n    Callback = function(value) end,\n})'},
 	{"Dropdown", 'section:Dropdown({\n    Title = "Rock",\n    Values = {"Tiny", "Large"},\n    Multi = false,\n    Default = "Tiny",\n    Callback = function(value) end,\n})'},
@@ -62,7 +63,7 @@ local function start()
 		Title = "Discord",
 		Link = "https://discord.gg/yourinvite",
 	})
-	local main = Window:Tab({Title = "Main", Icon = "house", Color = COLORS.Blue})
+	local main = Window:Tab({Title = "Main", Icon = "solar:home-smile-bold", Color = COLORS.Blue})
 	local farming = main:Section({
 		Title = "Farming",
 		Description = "Right-click a row to give it a key. These are demos and do nothing in the game.",
@@ -122,7 +123,7 @@ local function start()
 			Window:Notify({Type = "Info", Title = "Hi, " .. Players.LocalPlayer.DisplayName})
 		end,
 	})
-	local controls = Window:Tab({Title = "Controls", Icon = "sliders-horizontal", Color = COLORS.Green})
+	local controls = Window:Tab({Title = "Controls", Icon = "solar:tuning-2-bold", Color = COLORS.Green})
 	local inputs = controls:Section({Title = "Inputs"})
 	inputs:Textbox({
 		Title = "Player Name",
@@ -204,7 +205,7 @@ local function start()
 		Values = items,
 		Default = items[1],
 	})
-	local feedback = Window:Tab({Title = "Feedback", Icon = "bell", Color = COLORS.Orange})
+	local feedback = Window:Tab({Title = "Feedback", Icon = "solar:bell-bold", Color = COLORS.Orange})
 	local alerts = feedback:Section({Title = "Notifications", Description = "Press one a few times to see it count"})
 	for _, kind in {"Success", "Warning", "Error", "Info"} do
 		alerts:Button({
@@ -237,26 +238,15 @@ local function start()
 		end,
 	})
 	island:Switch({Title = "Timer", Status = "Running", Icon = "timer", Color = COLORS.Purple})
-	local folded = Window:Tab({Title = "Layout", Icon = "layout-list", Color = COLORS.Purple})
-	local open = folded:Section({Title = "Tap To Fold", Collapsible = true})
-	open:Switch({Title = "First"})
-	open:Switch({Title = "Second"})
-	folded:Section({Title = "Starts Folded", Collapsible = true, Folded = true}):Paragraph({Text = "You found me!"})
-	folded:Section({Title = "Buttons"}):Button({
-		Title = "Fold The First Section",
-		Callback = function()
-			open:SetFolded(true)
-		end,
-	})
-	local live = Window:Tab({Title = "Live Info", Icon = "activity", Color = COLORS.Pink}):Section({Title = "Session"})
+	local live = Window:Tab({Title = "Live Info", Icon = "solar:pulse-bold", Color = COLORS.Pink}):Section({Title = "Session"})
 	local info = live:Paragraph({Text = "Loading..."})
-	local docs = Window:Tab({Title = "Docs", Icon = "book-open", Color = COLORS.Blue})
+	local docs = Window:Tab({Title = "Docs", Icon = "solar:book-bold", Color = COLORS.Blue})
 	docs:Section({Title = "Full Docs"}):Button({
 		Title = "Copy Link To The Docs",
 		Link = "https://github.com/t0x1c-dev/Proton-Services/tree/main/UI",
 	})
-	for index, entry in DOCS do
-		local section = docs:Section({Title = entry[1], Collapsible = true, Folded = index > 1})
+	for _, entry in DOCS do
+		local section = docs:Section({Title = entry[1]})
 		section:Paragraph({Text = entry[2]})
 		section:Button({
 			Title = "Copy",

@@ -8,7 +8,7 @@ local GuiService = service("GuiService")
 local TextService = service("TextService")
 local ContentProvider = service("ContentProvider")
 local LocalizationService = service("LocalizationService")
-local Library = {Version = "2.0.0", Windows = {}, Icons = {}, Themes = {}}
+local Library = {Version = "2.1.0", Windows = {}, Icons = {}, Themes = {}}
 local setRights = setthreadidentity or setidentity or setthreadcontext
 local known, RIGHTS = pcall(getthreadidentity or getidentity or getthreadcontext)
 local canRegain = known and type(RIGHTS) == "number" and RIGHTS >= 3 and pcall(setRights, RIGHTS)
@@ -682,7 +682,37 @@ function Library:LoadIcons(source)
 	return icons ~= nil
 end
 local BRANDS = {discord = "brand-discord.png", github = "brand-github.png"}
+local SOLAR_PACK = "https://raw.githubusercontent.com/t0x1c-dev/Proton-Services/refs/heads/main/UI/solar.txt"
+local SOLAR_STYLES = {"bold", "bold-duotone", "broken", "line-duotone", "linear", "outline"}
+local solarPack
+function Library:_findSolar(name)
+	if not solarPack then
+		local ok, text = pcall(function() return isfile("ProtonUI/solar.txt") and readfile("ProtonUI/solar.txt") end)
+		if not ok or not text or #text < 100000 then
+			ok, text = pcall(function() return game:HttpGet(SOLAR_PACK) end)
+			if not ok or #text < 100000 then
+				warn("[SilenceUI] could not load the Solar icons")
+				return nil
+			end
+			pcall(writefile, "ProtonUI/solar.txt", text)
+		end
+		solarPack = text
+	end
+	local base, style = name, 1
+	for index, ending in ipairs(SOLAR_STYLES) do
+		if string.sub(name, -#ending - 1) == "-" .. ending then base, style = string.sub(name, 1, -#ending - 2), index end
+	end
+	local _, last = string.find(solarPack, "\n" .. base .. "=", 1, true)
+	if not last then return nil end
+	local ids = string.split(string.sub(solarPack, last + 1, string.find(solarPack, "\n", last, true) - 1), ",")
+	local id = ids[style] ~= "" and ids[style] or ids[1]
+	return id and id ~= "" and "rbxassetid://" .. id or nil
+end
 function Library:_findIcon(name)
+	if string.sub(name, 1, 6) == "solar:" then
+		self.Icons[name] = self.Icons[name] or self:_findSolar(string.sub(name, 7))
+		return self.Icons[name]
+	end
 	if BRANDS[name] then
 		local ok, image = pcall(cachedImage, ASSET_URL .. BRANDS[name], BRANDS[name])
 		BRANDS[name] = nil
@@ -1521,6 +1551,7 @@ function Window:_pressable(holder, amount, callback)
 		if not springs[stretchX] and not springs[stretchY] then
 			local size = holder.AbsoluteSize / (self:_scale() * zoom.Scale)
 			width, height = math.max(size.X, 1), math.max(size.Y, 1)
+			baseSize = holder.Size
 		end
 		reach = Vector2.zero
 		spring:To(self.Flat and 1 - amount / 2 or 1 + amount, 0.3, 0.65)
@@ -2228,7 +2259,6 @@ function Window:_showResults(searching, hits, text, keepScroll)
 				any = any or row.Frame.Visible
 			end
 			section:_shape()
-			if section._fold then section._fold(self.Searching) end
 			if self.Searching and any then
 				order += 1
 				self:_say(section.Heading, "Text", tab.Title)
@@ -2368,9 +2398,7 @@ function Tab:Section(options)
 			AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.fromScale(1, 0), LayoutOrder = 3,
 		}, "Secondary", frame)
 		create("UIPadding", {PaddingLeft = UDim.new(0, 20), PaddingRight = UDim.new(0, 20)}, text)
-		section.Note = text
 	end
-	if options.Collapsible then window:_foldable(section, options.Folded == true) end
 	return section
 end
 function Section:_shape()
@@ -4205,55 +4233,84 @@ function Window:_listen(element)
 	local previous = self.Listening
 	self.Listening, self.ListenStart = element, os.clock()
 	if previous then self:_showKey(previous) end
-	if element then self:_showKey(element) end
+	if not element then return end
+	self:_showKey(element)
+	task.spawn(function()
+		local bright = false
+		while self.Listening == element and element.Chip and not self.Destroyed do
+			bright = not bright
+			element.Chip.pulse:To(bright and 0.45 or 0, 0.7, 1)
+			task.wait(0.5)
+		end
+		if element.Chip then element.Chip.pulse:To(0, 0.3, 1) end
+	end)
+end
+function Window:_keyMenu(element)
+	if not element.Key then return self:_listen(element) end
+	local options = {"Change Key", "Remove Key"}
+	if element.Kind == "Switch" or element.Kind == "Keybind" then options = {"Change Key", "Toggle", "Hold", "Remove Key"} end
+	if element.Kind == "Keybind" then table.insert(options, 2, "Press") end
+	local window = self
+	self:_openMenu({
+		Values = options, _label = element.Chip.label, _chevron = element.Chip.ghost,
+		_isSelected = function(_, value) return value == element.KeyMode end,
+		_choose = function(_, value)
+			if value == "Change Key" then return window:_listen(element) end
+			if value == "Remove Key" then return window:SetKeybind(element, nil, element.KeyMode) end
+			window:SetKeybind(element, element.Key, value)
+		end,
+	}, element.Chip.holder)
 end
 function Window:_showKey(element)
 	if not element.Row then return end
-	local listening, atEnd = self.Listening == element, element.Kind == "Keybind"
-	local visible = (element.Key ~= nil or listening or atEnd) and UserInputService.KeyboardEnabled
+	if not element.Row then return end
+	local listening = self.Listening == element
+	local visible = (element.Key ~= nil or listening or element.Kind == "Keybind") and UserInputService.KeyboardEnabled
 	local chip = element.Chip
 	if not chip then
 		if not visible then return end
-		local button = create("TextButton", {Name = "Key", Text = "", AutoButtonColor = false, AnchorPoint = Vector2.new(1, 0.5), Size = UDim2.fromOffset(28, 28), ZIndex = 6}, element.Row.Frame)
-		corner(button, 9)
-		chip = {button = button, label = self:_text({FontFace = font(SEMIBOLD), TextSize = 13, TextXAlignment = Enum.TextXAlignment.Center, TextTruncate = Enum.TextTruncate.None, Size = UDim2.fromScale(1, 1)}, "Secondary", button)}
+		local glass = self:_glass({Name = "Key", AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(31, 30), ZIndex = 6}, nil, element.Row.Frame, true)
+		chip = {holder = glass.Holder, tint = glass.Tint}
+		chip.label = self:_text({FontFace = font(SEMIBOLD), TextSize = 13, TextXAlignment = Enum.TextXAlignment.Center, TextTruncate = Enum.TextTruncate.None, Size = UDim2.fromScale(1, 1)}, "Label", glass.Content)
+		chip.ghost = create("ImageLabel", {BackgroundTransparency = 1, Visible = false}, glass.Content)
+		chip.pulse = newSpring(0, 0.7, 1, function(value) chip.label.TextTransparency = value end)
+		chip.width = newSpring(31, 0.38, 0.62, function() self:_placeKey(element) end, 0.05)
 		element.Chip = chip
 		if element._label then self:_connect(element._label:GetPropertyChangedSignal("TextBounds"), function() self:_placeKey(element) end) end
-		self:_connect(button.Activated, function() self:_listen(self.Listening ~= element and element or nil) end)
-		self:_connect(button.InputBegan, function(input)
-			if input.UserInputType == Enum.UserInputType.MouseButton2 and element.Key and (element.Kind == "Switch" or atEnd) then
-				self:SetKeybind(element, element.Key, element.KeyMode == "Hold" and "Toggle" or "Hold")
-			end
+		self:_pressable(glass.Holder, 0.12, function()
+			if self.Listening == element then self:_listen(nil) else self:_keyMenu(element) end
 		end)
 	end
-	chip.button.Visible = visible
-	self:_bind(chip.button, "BackgroundColor3", listening and "Accent" or "Fill")
+	chip.holder.Visible = visible
+	self:_bind(chip.tint, "BackgroundColor3", function(theme) return listening and theme.Accent or theme.Fill end)
+	self:_bind(chip.tint, "BackgroundTransparency", function() return 0 end)
 	self:_bind(chip.label, "TextColor3", function(theme) return listening and Color3.new(1, 1, 1) or element.Key and theme.Label or theme.Secondary end)
 	local text = listening and "Press a key" or element.Key and (Keys.Names[element.Key] or element.Key) or "Set key"
-	if element.Key and not listening and element.KeyMode == "Hold" then text = text .. " (hold)" end
+	if element.Key and not listening and element.KeyMode == "Hold" then text = "Hold " .. text end
 	self:_say(chip.label, "Text", text)
 	task.spawn(function()
-		local width = textWidth(self:Translate(text), 13, SEMIBOLD) + 18
+		local width = math.max(textWidth(self:Translate(text), 13, SEMIBOLD) + 20, 31)
 		if self.Destroyed then return end
-		chip.button.Size = UDim2.fromOffset(math.max(width, 28), 28)
-		self:_placeKey(element)
+		if chip.placed and not self:_unseen(element.Section.Tab) then chip.width:To(width) else chip.width:Snap(width) end
+		chip.placed = true
 	end)
 end
 function Window:_placeKey(element)
-	local right = 18
+	local right, width = 16, element.Chip.width.value
 	if element.Kind == "Switch" then
 		right = 94
 	elseif element._label then
 		right = 52 + math.min(element._label.TextBounds.X, element._label.AbsoluteSize.X) / math.max(self:_scale(), 0.01)
 	end
-	element.Chip.button.Position = UDim2.new(1, -right, 0.5, 0)
+	element.Chip.holder.Size = UDim2.fromOffset(width, 30)
+	element.Chip.holder.Position = UDim2.new(1, -right - width / 2, 0.5, 0)
 end
 function Section:Keybind(options)
 	local window = self.Window
 	local row = self:_row(options, nil, true)
 	local element = Lazy.adopt(options, {Value = Keys.read(options.Default) or "", KeyMode = options.Mode or "Press"})
 	function element:Set(value) window:SetKeybind(self, value, self.KeyMode) end
-	window:_connect(row.Frame.Activated, function() window:_listen(window.Listening ~= element and element or nil) end)
+	window:_connect(row.Frame.Activated, function() if window.Listening == element then window:_listen(nil) else window:_keyMenu(element) end end)
 	return self:_register(options, element, "Keybind")
 end
 function Window:_prepare(element)
@@ -4274,7 +4331,7 @@ function Window:_attach(element)
 	if not Keys.Kinds[element.Kind] or element.Options.Save then return end
 	self:_showKey(element)
 	self:_connect(element.Row.Frame.InputBegan, function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton2 then self:_listen(element) end
+		if input.UserInputType == Enum.UserInputType.MouseButton2 then self:_keyMenu(element) end
 	end)
 end
 local function readColor(value)
@@ -4655,37 +4712,6 @@ function Window:ImportCode(code)
 	})
 	return true
 end
-function Window:_foldable(section, folded)
-	local card, heading = section.Card, section.Heading
-	local layout = card:FindFirstChildOfClass("UIListLayout")
-	local chevron = self:_icon("chevron-down", 16, "Tertiary", {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -20, 0.5, 0)}, heading)
-	local hit = create("TextButton", {Text = "", BackgroundTransparency = 1, Position = UDim2.fromOffset(-20, -6), Size = UDim2.new(1, 20, 1, 12), ZIndex = 5}, heading)
-	local key, saved = section.Tab.Flag .. "/" .. (section.Title or ""), self:GetStart().folded
-	if type(saved) == "table" and saved[key] ~= nil then folded = saved[key] end
-	local searching, spring = false, nil
-	spring = newSpring(folded and 0 or 1, 0.38, 0.82, function(value)
-		chevron.Rotation = -90 * (1 - value)
-		local full = searching or spring.target == 1 and math.abs(value - 1) < 0.004
-		card.AutomaticSize, card.ClipsDescendants = full and Enum.AutomaticSize.Y or Enum.AutomaticSize.None, not full
-		card.Size = full and UDim2.fromScale(1, 0) or UDim2.new(1, 0, 0, layout.AbsoluteContentSize.Y / math.max(self:_scale(), 0.01) * math.max(value, 0))
-		card.Visible = full or value > 0.01
-		if section.Note then section.Note.Visible = full or value > 0.5 end
-	end)
-	spring.update(spring.value)
-	function section._fold(isSearching)
-		searching = isSearching
-		spring.update(spring.value)
-	end
-	function section:SetFolded(value)
-		folded = value == true
-		spring:To(folded and 0 or 1)
-		local states = self.Window:GetStart().folded
-		states = type(states) == "table" and states or {}
-		states[key] = folded
-		self.Window:SetStart("folded", states)
-	end
-	self:_connect(hit.Activated, function() if not searching then section:SetFolded(not folded) end end)
-end
 function Lazy.adopt(options, fields)
 	local element = options.Element
 	if not element then return fields end
@@ -4813,7 +4839,7 @@ end
 function Window:_unseen(tab) return self.Minimized or self.Selected ~= tab and not self.Searching end
 local CLEAN_SECONDS = 60
 function Library:Clean()
-	iconPack = nil
+	iconPack, solarPack = nil, nil
 	table.clear(textWidths)
 	self._finished = {}
 	local searching = false

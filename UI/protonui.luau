@@ -8,7 +8,7 @@ local GuiService = service("GuiService")
 local TextService = service("TextService")
 local ContentProvider = service("ContentProvider")
 local LocalizationService = service("LocalizationService")
-local Library = {Version = "2.1.0", Windows = {}, Icons = {}, Themes = {}}
+local Library = {Version = "2.2.0", Windows = {}, Icons = {}, Themes = {}}
 local setRights = setthreadidentity or setidentity or setthreadcontext
 local known, RIGHTS = pcall(getthreadidentity or getidentity or getthreadcontext)
 local canRegain = known and type(RIGHTS) == "number" and RIGHTS >= 3 and pcall(setRights, RIGHTS)
@@ -362,7 +362,7 @@ Library.Themes.Light = {
 	Window = hex("F2F2F7"), Card = hex("FFFFFF"), Sidebar = hex("FAFAFC"), Glass = hex("F8F8FA"),
 	Label = hex("000000"), Secondary = hex("85858B"), Tertiary = hex("BFBFC4"),
 	Separator = hex("E3E3E6"), Fill = hex("DEDEE3"), Hover = hex("000000"),
-	SwitchOff = hex("C5C5C9"), SwitchOn = hex("34C759"), Accent = hex("0088FF"),
+	SwitchOff = hex("C5C5C9"), Accent = hex("0088FF"),
 	Rim = hex("FFFFFF"),
 }
 Library.Themes.Dark = {
@@ -370,7 +370,7 @@ Library.Themes.Dark = {
 	Window = hex("1C1C1E"), Card = hex("2C2C2E"), Sidebar = hex("262628"), Glass = hex("2A2A2D"),
 	Label = hex("FFFFFF"), Secondary = hex("A0A0A7"), Tertiary = hex("68686E"),
 	Separator = hex("3D3D40"), Fill = hex("48484C"), Hover = hex("FFFFFF"),
-	SwitchOff = hex("5A5A5F"), SwitchOn = hex("30D158"), Accent = hex("0091FF"),
+	SwitchOff = hex("5A5A5F"), Accent = hex("0091FF"),
 	Rim = hex("FFFFFF"),
 }
 Library.Accents = {
@@ -828,10 +828,11 @@ function Window:_tile(name, color, size, props, parent)
 		return ColorSequence.new(tone:Lerp(white, 0.05), tone:Lerp(Color3.new(), 0.04))
 	end)
 	local glyph = math.floor(size * 0.31 + 0.5) * 2
-	create("ImageLabel", {
+	local symbol = create("ImageLabel", {
 		BackgroundTransparency = 1, Image = Library:GetIcon(name) or "", ZIndex = 3,
 		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(glyph, glyph),
 	}, tile)
+	if not color then self:_bind(symbol, "ImageColor3", "OnAccent") end
 	tile.Parent = parent
 	return tile
 end
@@ -1178,6 +1179,7 @@ local function rememberMode(name)
 		writefile(MODE_FILE, name)
 	end)
 end
+local function brightness(color) return color.R * 0.299 + color.G * 0.587 + color.B * 0.114 end
 local function newBase(options)
 	local base = setmetatable({
 		Title = options.Title or "SilenceUI", Folder = options.Folder or "SilenceUI",
@@ -1188,6 +1190,11 @@ local function newBase(options)
 	}, Window)
 	base.Theme = setmetatable({}, {__index = function(_, token)
 		if token == "Accent" and base.Accent then return base.Accent end
+		if token == "SwitchOn" and (base.Accent or not (Library.Themes[base.ThemeName] or {}).SwitchOn) then
+			local accent = base.Theme.Accent
+			return accent:Lerp(Color3.new(), brightness(accent) > 0.8 and 0.25 or 0)
+		end
+		if token == "OnAccent" then return brightness(base.Theme.Accent) > 0.72 and Color3.new() or Color3.new(1, 1, 1) end
 		return (Library.Themes[base.ThemeName] or Library.Themes.Light)[token]
 	end})
 	base:SetTheme(options.Theme or "Auto")
@@ -2327,9 +2334,9 @@ end
 function Window:_glide(previous, tab)
 	local pill = self.TabPill
 	if not pill then
-		pill = create("Frame", {Name = "TabPill", BackgroundTransparency = 0.9, Size = UDim2.fromScale(1, 1), ZIndex = 0}, tab.Row)
+		pill = create("Frame", {Name = "TabPill", BackgroundTransparency = 0.78, Size = UDim2.fromScale(1, 1), ZIndex = 0}, tab.Row)
 		corner(pill)
-		self:_bind(pill, "BackgroundColor3", "Hover")
+		self:_bind(pill, "BackgroundColor3", "Accent")
 		self.TabPill = pill
 		self.TabGlide = newSpring(0, 0.38, 0.78, function(value, velocity)
 			local stretch = self.Flat and 0 or math.min(math.abs(velocity) * 0.012, 14)
@@ -2953,7 +2960,9 @@ function Section:Textbox(options)
 		box.Text = value
 		if changed and not silent then fire(options.Callback, value) end
 	end
+	window:_connect(box.Focused, function() window:_bind(box, "TextColor3", "Accent") end)
 	window:_connect(box.FocusLost, function()
+		window:_bind(box, "TextColor3", "Label")
 		if box.Text ~= element.Value then
 			element:Set(box.Text)
 			window:_record(element)
@@ -3086,7 +3095,7 @@ function Window:_openMenu(element, anchor)
 		}, list)
 		corner(item, 17)
 		self:_bind(item, "BackgroundColor3", "Hover")
-		local check = self:_icon("check", 15, "Label", {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 11, 0.5, 0)}, item)
+		local check = self:_icon("check", 15, "Accent", {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 11, 0.5, 0)}, item)
 		check.Visible = element:_isSelected(value)
 		local caption = self:_text({Text = tostring(value), TextSize = 14, Position = UDim2.fromOffset(34, 0), Size = UDim2.new(1, -40, 1, 0)}, "Label", item)
 		item.MouseEnter:Connect(function() if not isTouch() then menu.hovered = item menu.paint() end end)
@@ -3254,7 +3263,7 @@ function Window:Notify(options)
 	local style = NOTICE_TYPES[options.Type]
 	if style then
 		options = table.clone(options)
-		options.Icon, options.Color = options.Icon or style.Icon, options.Color or style.Color
+		options.Icon, options.Color = options.Icon or style.Icon, options.Color or options.Type ~= "Info" and style.Color or self.Theme.Accent
 	end
 	local key = table.concat({tostring(options.Type), tostring(options.Title), tostring(options.Text)}, "\n")
 	if not options.Buttons then
@@ -3559,7 +3568,7 @@ function Library:CreateKeyPrompt(options)
 			FillDirection = Enum.FillDirection.Horizontal, HorizontalAlignment = Enum.HorizontalAlignment.Center, VerticalAlignment = Enum.VerticalAlignment.Center,
 			SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 9),
 		}, row)
-		local tone = filled and function() return Color3.new(1, 1, 1) end or "Label"
+		local tone = filled and "OnAccent" or "Label"
 		if icon then prompt:_icon(icon, 20, tone, {LayoutOrder = 1}, row) end
 		prompt:_text({Text = text, FontFace = font(SEMIBOLD), TextSize = 16, AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.fromScale(0, 1), LayoutOrder = 2}, tone, row)
 		prompt:_pressable(glass.Holder, 0.03, callback)
@@ -3584,7 +3593,7 @@ function Library:CreateKeyPrompt(options)
 		prompt:_bind(cover, "ImageColor3", "Window")
 		local badge = create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, -22), Size = UDim2.fromOffset(92, 92), ZIndex = 51}, root)
 		corner(badge)
-		prompt:_bind(badge, "BackgroundColor3", "SwitchOn")
+		prompt:_bind(badge, "BackgroundColor3", function() return hex("34C759") end)
 		prompt:_icon("check", 50, function() return Color3.new(1, 1, 1) end, {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5)}, badge)
 		local zoom = create("UIScale", {Scale = 0.01}, badge)
 		local caption = prompt:_text({
@@ -3994,7 +4003,7 @@ function Section:LanguagePicker(options)
 	return window.LanguagePicker
 end
 function Window:AddAppearanceTab()
-	local tab = self:Tab({Title = "Appearance", Icon = "palette", Color = hex("6155F5")})
+	local tab = self:Tab({Title = "Appearance", Icon = "palette"})
 	local look = tab:Section({Title = "Appearance"})
 	local themes = sortedKeys(Library.Themes)
 	table.insert(themes, 1, "Auto")
@@ -4022,7 +4031,7 @@ function Window:AddAppearanceTab()
 	return tab
 end
 function Window:AddConfigTab()
-	local tab = self:Tab({Title = "Configs & Macros", Icon = "folder", Color = hex("0088FF")})
+	local tab = self:Tab({Title = "Configs & Macros", Icon = "folder"})
 	local configs = tab:Section({Title = "Configs", Description = not canSave and "This executor cannot save files." or nil})
 	configs:Switch({Title = "Auto Save", Description = "Remembers everything you change for next time", Default = self:IsAutoSaving(), Flag = false, Callback = function(value) self:SetAutoSave(value) end})
 	local configName = configs:Textbox({Title = "Name", Placeholder = "My Config", Flag = false})
@@ -4284,7 +4293,7 @@ function Window:_showKey(element)
 	chip.holder.Visible = visible
 	self:_bind(chip.tint, "BackgroundColor3", function(theme) return listening and theme.Accent or theme.Fill end)
 	self:_bind(chip.tint, "BackgroundTransparency", function() return 0 end)
-	self:_bind(chip.label, "TextColor3", function(theme) return listening and Color3.new(1, 1, 1) or element.Key and theme.Label or theme.Secondary end)
+	self:_bind(chip.label, "TextColor3", function(theme) return listening and theme.OnAccent or element.Key and theme.Label or theme.Secondary end)
 	local text = listening and "Press a key" or element.Key and (Keys.Names[element.Key] or element.Key) or "Set key"
 	if element.Key and not listening and element.KeyMode == "Hold" then text = "Hold " .. text end
 	self:_say(chip.label, "Text", text)

@@ -1,7 +1,7 @@
 local ROOT = "https://raw.githubusercontent.com/t0x1c-dev/Proton-Services/refs/heads/main/UI/"
 local ASSETS = "https://raw.githubusercontent.com/silencedevs/SilenceScripts/c2c0b5cde488ef275d6999ab301e855be786019c/libraries/silenceui/"
 local FILES = {
-	["protonui.luau"] = {"e1570eee8b", 228217},
+	["protonui.luau"] = {"4801da99f8", 228809},
 	["icons.luau"] = {"be8fd72fa2", 86928},
 	["assets/brand-discord.png"] = {"fc7c8a0369", 1222},
 	["assets/brand-github.png"] = {"fa29921715", 1465},

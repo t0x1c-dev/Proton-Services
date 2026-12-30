@@ -315,6 +315,8 @@ Library:AddTheme("Midnight", {
 
 Colors: `Window`, `Sidebar`, `Card`, `Glass`, `Label`, `Secondary`, `Tertiary`, `Separator`, `Fill`, `Hover`, `SwitchOff`, `SwitchOn`, `Accent`, `Rim`. Anything you leave out comes from `Base`.
 
+`Accent` colors switches, sliders, buttons, the selected tab, checkmarks, the text box in use and tabs without their own `Color`. Set `SwitchOn` in a theme for a different switch color, which is used until the player picks an accent. `OnAccent` is chosen for you, so text on the accent stays readable.
+
 ## Translations
 
 ```lua

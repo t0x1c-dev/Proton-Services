@@ -8,7 +8,7 @@ local GuiService = service("GuiService")
 local TextService = service("TextService")
 local ContentProvider = service("ContentProvider")
 local LocalizationService = service("LocalizationService")
-local Library = {Version = "1.0.0", Windows = {}, Icons = {}, Themes = {}}
+local Library = {Version = "2.0.0", Windows = {}, Icons = {}, Themes = {}}
 local setRights = setthreadidentity or setidentity or setthreadcontext
 local known, RIGHTS = pcall(getthreadidentity or getidentity or getthreadcontext)
 local canRegain = known and type(RIGHTS) == "number" and RIGHTS >= 3 and pcall(setRights, RIGHTS)
@@ -120,7 +120,6 @@ end
 updatePixelRatio()
 local springs = {}
 local stepper
-local pendingLenses = {}
 local slowFrames = {count = 0, time = 0}
 local active = {}
 local function watchSpeed(dt)
@@ -162,16 +161,175 @@ local function stepSprings(dt)
 			done()
 		end
 	end
-	for thumb in pairs(pendingLenses) do
-		pendingLenses[thumb] = nil
-		local ok, message = pcall(thumb.refract)
-		if not ok then warn("[SilenceUI] lens error: " .. tostring(message)) end
-	end
 	if next(springs) == nil and stepper then
 		stepper:Disconnect()
 		stepper = nil
 		table.clear(active)
 	end
+end
+local Lazy = {}
+local Glass = {Unit = 64 / 174, Steps = {}, Files = {Toggle = "glass-toggle.png", Slider = "glass-slider.png", Light = "glass-light.png", Round = "glass-round.png"}}
+function Glass.decode(text)
+	local values = {}
+	for index = 1, 64 do values[string.byte("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", index)] = index - 1 end
+	local pieces = {}
+	for index = 1, #text, 4 do
+		local a, b, c, d = string.byte(text, index, index + 3)
+		local number = values[a] * 262144 + values[b] * 4096 + (values[c] or 0) * 64 + (values[d] or 0)
+		local piece = string.char(number // 65536, number // 256 % 256, number % 256)
+		table.insert(pieces, values[d] and piece or string.sub(piece, 1, values[c] and 2 or 1))
+	end
+	return table.concat(pieces)
+end
+function Glass.load()
+	if Glass.Loading then return end
+	Glass.Loading = true
+	task.spawn(function()
+		local ok, message = pcall(function()
+			local images, pack = {}, nil
+			for _, folder in ipairs({"ProtonUI", "ProtonUI/assets"}) do
+				if not isfolder(folder) then makefolder(folder) end
+			end
+			for name, file in pairs(Glass.Files) do
+				local path = "ProtonUI/assets/" .. file
+				if not isfile(path) or not isPicture(readfile(path)) then
+					pack = pack or loadstring(game:HttpGet("https://raw.githubusercontent.com/t0x1c-dev/Proton-Services/refs/heads/main/UI/glass.luau"))()
+					writefile(path, Glass.decode(pack[file]))
+				end
+				images[name] = getcustomasset(path)
+			end
+			local labels = {}
+			for _, image in pairs(images) do table.insert(labels, create("ImageLabel", {Image = image})) end
+			pcall(function() ContentProvider:PreloadAsync(labels) end)
+			for _, label in ipairs(labels) do label:Destroy() end
+			Glass.Images = images
+		end)
+		Glass.Loading = false
+		if not ok then return warn("[SilenceUI] could not load the glass images: " .. tostring(message)) end
+		regainRights()
+		for _, window in ipairs(Library.Windows) do window:_repaint() end
+	end)
+end
+function Glass.ready(window) return not window.Flat and Glass.Images ~= nil end
+function Glass.run(step)
+	Glass.Steps[step] = true
+	if Glass.Connection then return end
+	Glass.Connection = RunService.RenderStepped:Connect(function(dt)
+		dt = math.min(dt, 0.064)
+		for current in pairs(table.clone(Glass.Steps)) do
+			local ok, moving = pcall(current, dt)
+			if not ok then warn("[SilenceUI] glass error: " .. tostring(moving)) end
+			if not ok or not moving then Glass.Steps[current] = nil end
+		end
+		if next(Glass.Steps) == nil then
+			Glass.Connection:Disconnect()
+			Glass.Connection = nil
+		end
+	end)
+end
+function Glass.ease(state, key, target, seconds, dt, epsilon)
+	local value = state[key] + (target - state[key]) * (1 - math.exp(-dt / seconds))
+	if math.abs(target - value) < (epsilon or 0.0006) then
+		state[key] = target
+		return false
+	end
+	state[key] = value
+	return true
+end
+function Glass.brightness(color)
+	return math.clamp(((color.R + color.G + color.B) * 85 - 39) / 216, 0, 1)
+end
+function Glass.oval(window, holder)
+	local rim, body = holder:FindFirstChild("Rim"), nil
+	for _, child in ipairs(holder:GetChildren()) do
+		if child:FindFirstChild("Tint") then body = child end
+	end
+	if not rim or not body then return nil end
+	local function picture(tile, order)
+		return create("ImageLabel", {
+			Name = "Oval", BackgroundTransparency = 1, Image = Glass.Images.Round, ImageRectOffset = Vector2.new(tile * 128, 0), ImageRectSize = Vector2.new(128, 128),
+			AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Visible = false, ZIndex = order,
+		}, holder)
+	end
+	local face, rings = picture(0, 3), {}
+	for index, stroke in ipairs(rim:GetChildren()) do
+		if stroke:IsA("UIStroke") then table.insert(rings, {image = picture(1, 4), stroke = stroke, light = stroke:FindFirstChildOfClass("UIGradient")}) end
+	end
+	for _, ring in ipairs(rings) do ring.gradient = create("UIGradient", {}, ring.image) end
+	local oval = {}
+	function oval.hide()
+		face.Visible, rim.Visible, body.Visible = false, true, true
+		for _, ring in ipairs(rings) do ring.image.Visible = false end
+	end
+	function oval.draw(size, along, across, angle, glow)
+		local tint = body.Tint
+		rim.Visible, body.Visible, face.Visible = false, false, true
+		face.ImageColor3 = body.BackgroundColor3:Lerp(tint.BackgroundColor3, 1 - tint.BackgroundTransparency):Lerp(window.Theme.Hover, glow)
+		local area = UDim2.fromScale(along / size * 128 / 120, across / size * 128 / 120)
+		face.Size, face.Rotation = area, angle
+		for _, ring in ipairs(rings) do
+			ring.image.Visible, ring.image.Size, ring.image.Rotation, ring.image.ImageColor3 = true, area, angle, ring.stroke.Color
+			ring.gradient.Transparency, ring.gradient.Offset, ring.gradient.Rotation = ring.light.Transparency, ring.light.Offset, ring.light.Rotation - angle
+		end
+	end
+	return oval
+end
+function Glass.view(parent, isToggle)
+	local fullWidth, fullHeight = isToggle and 81.6 or 80.8, isToggle and 53.9 or 52.15
+	local holder = create("Frame", {Name = "Lens", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(100, 100), ZIndex = 20}, parent)
+	local middle = {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5)}
+	local function capsule(order)
+		local frame = create("Frame", middle, holder)
+		frame.ZIndex = order
+		corner(frame)
+		return frame
+	end
+	local function picture(image, order)
+		local label = create("ImageLabel", middle, holder)
+		label.BackgroundTransparency, label.Image, label.ZIndex = 1, image, order
+		return label
+	end
+	local function crop(label, index, columns, width, height, mirrored)
+		local x, y = index % columns * width, index // columns * height
+		label.ImageRectOffset = Vector2.new(mirrored and x + width or x, y)
+		label.ImageRectSize = Vector2.new(mirrored and -width or width, height)
+	end
+	local surface = capsule(1)
+	local masks = {}
+	for index = 1, isToggle and 1 or 2 do masks[index] = picture(isToggle and Glass.Images.Toggle or Glass.Images.Slider, 1 + index) end
+	local lights = {}
+	for index, tile in ipairs(isToggle and {0, 1, 2} or {3, 4}) do
+		lights[index] = picture(Glass.Images.Light, 3 + index)
+		crop(lights[index], tile, 3, 176, 132)
+	end
+	local dark = lights[#lights]
+	dark.ImageColor3 = Color3.new(1, 1, 1)
+	local white = capsule(8)
+	white.BackgroundColor3 = Color3.new(1, 1, 1)
+	local view = {Holder = holder}
+	function view.mask(index, frame, mirrored, color, visible)
+		local label = masks[index]
+		crop(label, frame, 8, 128, 84, mirrored)
+		label.ImageColor3, label.Visible = color, visible ~= false
+	end
+	function view.draw(position, amount, surfaceColor, light, rim)
+		local shown = math.clamp(amount, 0, 1)
+		local width, height = lerp(51, fullWidth, shown), lerp(33, fullHeight, shown)
+		local function scaled(across, down) return UDim2.fromScale(across * Glass.Unit / 100, down * Glass.Unit / 100) end
+		holder.Position = position
+		surface.Size, white.Size = scaled(width * 2, height * 2), scaled(width * 2, height * 2)
+		surface.BackgroundColor3 = surfaceColor
+		local maskSize = scaled(128 / 0.75 * width / fullWidth, 112 * height / fullHeight)
+		for _, label in ipairs(masks) do label.Size = maskSize end
+		local lightSize, alpha = scaled(176 / 0.75 * width / fullWidth, 176 * height / fullHeight), math.min(shown / 0.04, 1)
+		for _, label in ipairs(lights) do label.Size, label.ImageTransparency = lightSize, 1 - alpha end
+		dark.ImageTransparency = 1 - alpha * light
+		if rim then lights[2].ImageColor3 = rim end
+		white.BackgroundTransparency = 1 - math.clamp(1 - (amount - 0.07) * 2.2, 0, 1)
+		return width * Glass.Unit
+	end
+	function view.destroy() holder:Destroy() end
+	return view
 end
 local Spring = {}
 Spring.__index = Spring
@@ -620,7 +778,7 @@ function Window:_tile(name, color, size, props, parent)
 	local face = squircle(size * 0.25 - edge, {
 		Position = UDim2.fromOffset(edge, edge), Size = UDim2.new(1, -edge * 2, 1, -edge * 2), ImageColor3 = white, ZIndex = 2,
 	}, tile)
-	local function base(theme) return not self.Tinted and color or theme.Accent end
+	local function base(theme) return (not self.Tinted or not self.Flat) and color or theme.Accent end
 	self:_bind(create("UIGradient", {Rotation = 45}, tile), "Color", function(theme)
 		local tone = base(theme)
 		tile:SetAttribute("Tone", tone)
@@ -649,7 +807,7 @@ function Window:_tile(name, color, size, props, parent)
 end
 local function edgeStroke(window, shape, side, reachShare, bright, faint)
 	local stroke = create("UIStroke", {Thickness = 1.2, BorderStrokePosition = Enum.BorderStrokePosition.Inner}, shape)
-	window:_bind(stroke, "Color", "Rim")
+	window:_bind(stroke, "Color", function(theme) return window.Tinted and not window.Flat and theme.Rim:Lerp(theme.Accent, 0.35) or theme.Rim end)
 	window:_bind(stroke, "Enabled", function() return not window.Flat end)
 	local gradient = create("UIGradient", {}, stroke)
 	local reach = 1
@@ -697,7 +855,11 @@ end
 function Window:_glassColor(theme, floats)
 	local color = theme.Glass
 	if self.Flat then color = floats and theme.Card or theme.Window:Lerp(theme.Fill, 0.7) end
-	return self.Tinted and color:Lerp(theme.Accent, theme.Dark and 0.22 or 0.14) or color
+	if not self.Tinted then return color end
+	return color:Lerp(theme.Accent, self.Flat and (theme.Dark and 0.22 or 0.14) or (theme.Dark and 0.5 or 0.38))
+end
+function Window:_lensColor()
+	return self.Tinted and self.Theme.Card:Lerp(self.Theme.Accent, 0.22) or self.Theme.Card
 end
 function Window:_isSolid() return self.Reduced or self.Flat end
 function Window:_glass(props, radius, parent, flat)
@@ -716,7 +878,9 @@ function Window:_glass(props, radius, parent, flat)
 	local floats = props.Name == "Menu"
 	self:_bind(tint, "BackgroundColor3", function(theme) return self:_glassColor(theme, floats) end)
 	if flat then corner(tint, radius) end
-	self:_bind(tint, "BackgroundTransparency", function() return self:_isSolid() and 0 or 1 - Library.GlassOpacity end)
+	self:_bind(tint, "BackgroundTransparency", function() return self:_isSolid() and 0 or self.Tinted and 0.4 or 1 - Library.GlassOpacity end)
+	local wash = create("UIGradient", {Rotation = 60, Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 0), NumberSequenceKeypoint.new(0.5, 0.45), NumberSequenceKeypoint.new(1, 0.1)})}, tint)
+	self:_bind(wash, "Enabled", function() return self.Tinted and not self:_isSolid() end)
 	local clip = create("Frame", {Name = "Clip", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ClipsDescendants = true, ZIndex = 5}, holder)
 	glass.Content = create("Frame", {Name = "Content", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1)}, clip)
 	local rim = create("Frame", {Name = "Rim", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 4}, holder)
@@ -879,172 +1043,35 @@ function Window:_worldBlur(base, size, scale)
 	end
 end
 local THUMB_W, THUMB_H = 38, 24
-local LENS_W, LENS_H = 58, 38
-local LENS_ZOOM = 0.77
-local WARM, COOL = Color3.fromRGB(255, 120, 60), Color3.fromRGB(60, 140, 255)
 function Window:_thumb(parent, describe, switch)
-	describe = describe or function() return {width = switch.width, height = switch.height, color = switch.track.BackgroundColor3} end
-	local thumb = {x = 0, stretch = 0}
-	local restWidth, restHeight = THUMB_W, THUMB_H
-	local function measure()
+	local thumb = {x = 0}
+	local width, height = THUMB_W, THUMB_H
+	local holder = create("Frame", {
+		Name = "Thumb", BackgroundColor3 = Color3.new(1, 1, 1), AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(THUMB_W, THUMB_H), ZIndex = 5,
+	}, parent)
+	corner(holder)
+	self:_bind(create("UIShadow", {Name = "ThumbShadow", BlurRadius = UDim.new(0, 8), Offset = UDim2.fromOffset(0, switch and 0 or 1), Color = Color3.new(), Transparency = 0.82}, holder), "Enabled", function(theme)
+		return not (theme.Dark and self:_isSolid())
+	end)
+	function thumb.render()
+		if not switch then
+			holder.Position = UDim2.fromScale(thumb.x / describe(), 0.5)
+			return
+		end
 		local scale = pixelRatio * self.BaseScale
 		local function snap(value) return math.max(1, math.floor(value * scale + 0.5)) / scale end
 		local gap = snap(2)
-		switch.width, switch.height = snap(64), snap(28)
-		restWidth, restHeight = snap(THUMB_W), switch.height - gap * 2
-		switch.track.Size = UDim2.fromScale(switch.width / 64, switch.height / 28)
-		thumb.x = gap + restWidth / 2 + thumb.progress * (switch.width - gap * 2 - restWidth)
+		local trackWidth, trackHeight = snap(64), snap(28)
+		width, height = snap(THUMB_W), trackHeight - gap * 2
+		switch.track.Size = UDim2.fromScale(trackWidth / 64, trackHeight / 28)
+		thumb.x = gap + width / 2 + (thumb.progress or 0) * (trackWidth - gap * 2 - width)
+		local left, right = math.max(thumb.x - width / 2, 0), math.min(thumb.x + width / 2, trackWidth)
+		holder.Position = UDim2.fromScale((left + right) / 2 / 64, trackHeight / 2 / 28)
+		holder.Size = UDim2.fromScale((right - left) / 64, height / 28)
 	end
-	local holder = create("Frame", {
-		Name = "Thumb", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(THUMB_W, THUMB_H), ZIndex = 5,
-	}, parent)
-	corner(holder)
-	local shadow = create("UIShadow", {Name = "ThumbShadow", BlurRadius = UDim.new(0, 8), Offset = UDim2.fromOffset(0, switch and 0 or 1), Color = Color3.new(), Transparency = 0.82}, holder)
-	self:_bind(shadow, "Enabled", function(theme) return not (theme.Dark and self:_isSolid()) end)
-	local solid = create("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1), ZIndex = 10}, holder)
-	corner(solid)
-	local strokes, lens = nil, nil
-	local function buildRim()
-		strokes = {}
-		local key = NumberSequenceKeypoint.new
-		for _, spec in ipairs({
-			{0, 1, Color3.fromRGB(110, 110, 120), 90, {key(0, 0.85), key(1, 0.65)}, 90, {key(0, 1), key(1, 1)}},
-			{0.6, 1, Color3.new(1, 1, 1), 60, {key(0, 0), key(0.35, 0.75), key(0.65, 0.75), key(1, 0.05)}, 0, {key(0, 0.97), key(0.55, 0.96), key(1, 0.72)}},
-		}) do
-			local frame = create("Frame", {
-				Name = "Lens", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5),
-				Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.new(1, -spec[1] * 2, 1, -spec[1] * 2), ZIndex = 6,
-			}, holder)
-			corner(frame)
-			local stroke = create("UIStroke", {Thickness = spec[2], Color = spec[3], BorderStrokePosition = Enum.BorderStrokePosition.Inner}, frame)
-			local gradient = create("UIGradient", {}, stroke)
-			self:_bind(gradient, "Rotation", function(theme) return theme.Dark and spec[6] or spec[4] end)
-			self:_bind(gradient, "Transparency", function(theme) return NumberSequence.new(theme.Dark and spec[7] or spec[5]) end)
-			table.insert(strokes, {stroke = stroke, frame = frame})
-		end
-	end
-	local function buildLens()
-		local group = create("CanvasGroup", {Name = "Lens", Size = UDim2.fromScale(1, 1), BackgroundColor3 = self.Theme.Card, ZIndex = 1}, holder)
-		corner(group)
-		lens = {group = group, copies = {}, funnels = {}}
-		if not switch then
-			lens.rest = create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), ZIndex = 0}, group)
-			corner(lens.rest)
-		end
-		for index, spec in ipairs({{-1, WARM, 0.55}, {1, COOL, 0.55}, {0, nil, 0}}) do
-			local copy = create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = spec[3], ZIndex = index}, group)
-			corner(copy)
-			lens.copies[index] = {frame = copy, shift = spec[1], tone = spec[2]}
-		end
-		for side = -1, 1, 2 do
-			local funnel = {side = side, bites = {}}
-			funnel.block = create("Frame", {ZIndex = 4}, group)
-			for index, edge in ipairs({"Bottom", "Top"}) do
-				local bite = create("Frame", {ZIndex = 5}, group)
-				funnel.bites[index] = {frame = bite, corner = corner(bite, 0), key = edge .. (side < 0 and "Left" or "Right") .. "Radius"}
-				local fringe = create("UIStroke", {Thickness = 0.8, Color = index == 1 and WARM or COOL}, bite)
-				create("UIGradient", {Transparency = side < 0 and NumberSequence.new(0.35, 1) or NumberSequence.new(1, 0.35)}, fringe)
-				funnel.bites[index].fringe = fringe
-			end
-			table.insert(lens.funnels, funnel)
-		end
-	end
-	function thumb.refract()
-		if not holder.Parent or not lens then return end
-		local track = describe()
-		local press = math.clamp(thumb.press.value, 0, 1)
-		local width, height = thumb.width, thumb.height
-		local zoom, color, rest = lerp(1, LENS_ZOOM, press), track.color, track.rest or track.color
-		local trackHeight = track.height * zoom
-		local function show(frame, from, to, shift)
-			frame.Position = UDim2.fromScale(0.5 + (((from + to) / 2 - thumb.x) * zoom + shift) / width, 0.5)
-			frame.Size = UDim2.fromScale((to - from) * zoom / width, trackHeight / height)
-		end
-		for _, copy in ipairs(lens.copies) do
-			show(copy.frame, 0, track.rest and thumb.x or track.width, copy.shift * press)
-			copy.frame.BackgroundColor3 = copy.tone and color:Lerp(copy.tone, 0.6) or color
-		end
-		if lens.rest then
-			show(lens.rest, 0, track.width, 0)
-			lens.rest.BackgroundColor3 = rest
-		end
-		local start, curve = switch and 7 or -2, (switch and 18 or 14) * height / LENS_H
-		local gap = (height - trackHeight) / 2
-		for _, funnel in ipairs(lens.funnels) do
-			local reach = (funnel.side < 0 and thumb.x or track.width - thumb.x) - LENS_W / 2
-			local amount = math.clamp((reach + 6) / 12, 0, 1) * press
-			local finish = math.max(width / 2 - (reach + LENS_W / 2) * zoom + trackHeight / 2 + 1, start + curve)
-			local function put(object, from, to, top, bottom)
-				if funnel.side > 0 then from, to = width - to, width - from end
-				object.Position = UDim2.fromScale(from / width, top / height)
-				object.Size = UDim2.fromScale((to - from) / width, (bottom - top) / height)
-			end
-			funnel.block.BackgroundColor3, funnel.block.BackgroundTransparency = funnel.side < 0 and color or rest, 1 - amount
-			put(funnel.block, 0, finish, 0, height)
-			for index, bite in ipairs(funnel.bites) do
-				bite.frame.BackgroundColor3 = self.Theme.Card
-				bite.fringe.Transparency = 1 - amount * (switch and 1 or 0.5)
-				bite.corner[bite.key] = UDim.new(0, curve)
-				local stop = switch and finish or math.max(finish, start + curve * 2)
-				if index == 1 then put(bite.frame, start, stop, gap - 30, gap) else put(bite.frame, start, stop, height - gap, height - gap + 30) end
-			end
-		end
-		lens.group.BackgroundColor3 = self.Theme.Card
-	end
-	function thumb.render()
-		local press = thumb.press.value
-		local amount = math.clamp(press, 0, 1)
-		if switch then measure() end
-		thumb.width = lerp(restWidth, LENS_W, press) * (1 + thumb.stretch)
-		thumb.height = lerp(restHeight, LENS_H, press) * (1 - thumb.stretch * 1.2)
-		if switch then
-			local x = thumb.x
-			if self.Flat and press < 0.01 then
-				local half = restWidth / 2
-				local left, right = math.max(x - half, 0), math.min(x + half, switch.width)
-				x, thumb.width = (left + right) / 2, right - left
-			end
-			holder.Position = UDim2.fromScale(x / 64, switch.height / 2 / 28)
-			holder.Size = UDim2.fromScale(thumb.width / 64, thumb.height / 28)
-		else
-			local width, area = describe().width, 36
-			holder.Position = UDim2.fromScale(thumb.x / width, 0.5)
-			holder.Size = UDim2.fromScale(thumb.width / width, thumb.height / area)
-		end
-		solid.BackgroundTransparency = amount
-		if amount > 0.01 then
-			if not strokes then buildRim() end
-			if not lens then buildLens() end
-			for _, item in ipairs(strokes) do item.stroke.Transparency = 1 - amount end
-			pendingLenses[thumb] = true
-		elseif lens and thumb.press.target == 0 then
-			lens.group:Destroy()
-			for _, item in ipairs(strokes) do item.frame:Destroy() end
-			lens, strokes = nil, nil
-		end
-	end
-	thumb.press = newSpring(0, 0.4, 0.6, function() thumb.render() end)
-	local lastVelocity = 0
-	thumb.jelly = newSpring(0, 2 * math.pi / 13.5, 0.45, function(value)
-		thumb.stretch = math.clamp(value, -0.12, 0.12) * math.clamp(thumb.press.value, 0, 1)
-		thumb.render()
-	end)
-	function thumb.move(x, velocity)
+	function thumb.move(x)
 		if switch then thumb.progress = (x - switch.low) / (switch.high - switch.low) else thumb.x = x end
-		if velocity and not self.Flat then
-			thumb.jelly.velocity += math.clamp((math.abs(velocity) - math.abs(lastVelocity)) / 260, -1, 1)
-			lastVelocity = velocity
-			thumb.jelly:To(0)
-		end
 		thumb.render()
-	end
-	function thumb.down()
-		if not self.Flat then thumb.press:To(1, switch and 0.22 or 0.4, switch and 0.68 or 0.6) end
-	end
-	function thumb.up()
-		lastVelocity = 0
-		if thumb.press.value == 0 and thumb.press.target == 0 then return end
-		thumb.press:To(0, switch and 0.3 or 0.6, switch and 0.8 or 0.7)
 	end
 	thumb.Holder = holder
 	return thumb
@@ -1159,6 +1186,7 @@ function Library:CreateWindow(options)
 	local window = newBase(options)
 	window:_moveSaves()
 	window.Tabs, window.Flags, window.FlagOrder, window.HeaderButtons, window.SwitchThumbs = {}, {}, {}, {}, {}
+	if not window.Flat then Glass.load() end
 	window.SidebarOpen, window.PageTitleWidth = true, 0
 	window.Keywords = options.Keywords or {}
 	local chosen = window:_savedValues()
@@ -1203,7 +1231,6 @@ function Library:CreateWindow(options)
 	window.Open.update(0)
 	window.Open:To(1)
 	window:_connect(workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"), function() window:_refit() end)
-	task.spawn(function() pcall(function() ContentProvider:PreloadAsync(gui:GetDescendants()) end) end)
 	local checked = 0
 	window:_connect(UserInputService.InputChanged, function(input)
 		if input.UserInputType ~= Enum.UserInputType.MouseMovement or os.clock() - checked < 0.5 then return end
@@ -1217,6 +1244,12 @@ function Library:CreateWindow(options)
 		end)
 	end
 	table.insert(Library.Windows, window)
+	if not window.Flat then Glass.load() end
+	window.AutoSave = options.AutoSave
+	window.IslandOff = options.StatusPill == false
+	window.MenuKey = options.ToggleKey ~= false and (options.ToggleKey or Enum.KeyCode.RightShift) or nil
+	window:_startKeys()
+	window:_startAutoSave()
 	Library:_startCleaner()
 	return window
 end
@@ -1441,15 +1474,74 @@ end
 function Window:_pressable(holder, amount, callback)
 	holder.AnchorPoint = Vector2.new(0.5, 0.5)
 	local zoom = create("UIScale", {}, holder)
-	local spring = newSpring(1, 0.3, 0.65, function(value) zoom.Scale = value end)
-	local hit = create("TextButton", {Text = "", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 20}, holder)
-	self:_connect(hit.InputBegan, function(input)
-		if isPress(input) then spring:To(self.Flat and 1 - amount / 2 or 1 + amount) end
+	local baseSize, width, height, hidden = holder.Size, 1, 1, false
+	local hit = create("TextButton", {Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 20}, holder)
+	corner(hit)
+	self:_bind(hit, "BackgroundColor3", "Hover")
+	local spring = newSpring(1, 0.3, 0.65, function(value)
+		zoom.Scale = value
+		if not hidden then hit.BackgroundTransparency = 1 - (self.Flat and 0 or math.clamp((value - 1) / amount, 0, 1) * 0.1) end
 	end)
-	self:_connect(hit.InputEnded, function(input)
-		if isPress(input) or input.UserInputType == Enum.UserInputType.MouseMovement then spring:To(1) end
+	local stretchX, stretchY, oval
+	local isRound = baseSize.X == baseSize.Y and baseSize.X.Scale == 0
+	local function stretch()
+		local x, y = stretchX.value, stretchY.value
+		if isRound and Glass.ready(self) then
+			oval = oval or Glass.oval(self, holder)
+		end
+		if isRound and oval then
+			local size, pull = baseSize.X.Offset, math.sqrt(x * x + y * y)
+			local along, across, angle = size + pull * 0.9, size - pull * 0.35, math.atan2(y, x)
+			local shift = y
+			if holder.Position.Y.Scale == 0 then
+				local half = math.sqrt((along * math.sin(angle)) ^ 2 + (across * math.cos(angle)) ^ 2) / 2 * zoom.Scale
+				shift = math.max(y, math.min(half + 3 - holder.Position.Y.Offset, 0))
+			end
+			holder.AnchorPoint = Vector2.new(0.5 - x / (size * zoom.Scale), 0.5 - shift / (size * zoom.Scale))
+			if pull < 0.15 then
+				hidden = false
+				hit.BackgroundTransparency = 1 - (self.Flat and 0 or math.clamp((zoom.Scale - 1) / amount, 0, 1) * 0.1)
+				return oval.hide()
+			end
+			hidden = true
+			hit.BackgroundTransparency = 1
+			return oval.draw(size, along, across, math.deg(angle), math.clamp((zoom.Scale - 1) / amount, 0, 1) * 0.1)
+		end
+		local wide, tall = math.abs(x) * 0.8 - math.abs(y) * 0.35, math.abs(y) * 0.8 - math.abs(x) * 0.35
+		holder.Size = baseSize + UDim2.new(wide / width * baseSize.X.Scale, wide / width * baseSize.X.Offset, tall / height * baseSize.Y.Scale, tall / height * baseSize.Y.Offset)
+		holder.AnchorPoint = Vector2.new(0.5 - x / ((width + wide) * zoom.Scale), 0.5 - y / ((height + tall) * zoom.Scale))
+	end
+	stretchX, stretchY = newSpring(0, 0.16, 0.8, stretch, 0.02), newSpring(0, 0.16, 0.8, stretch, 0.02)
+	local reach, order, held = Vector2.zero, holder.ZIndex, false
+	local function settle()
+		if not held and not springs[stretchX] and not springs[stretchY] then holder.ZIndex = order end
+	end
+	self:_drag(hit, function()
+		held, holder.ZIndex = true, order + 30
+		if not springs[stretchX] and not springs[stretchY] then
+			local size = holder.AbsoluteSize / (self:_scale() * zoom.Scale)
+			width, height = math.max(size.X, 1), math.max(size.Y, 1)
+		end
+		reach = Vector2.zero
+		spring:To(self.Flat and 1 - amount / 2 or 1 + amount, 0.3, 0.65)
+	end, function(delta)
+		reach = Vector2.new(delta.X, delta.Y) / self:_scale()
+		if self.Flat then return end
+		local stretchLimit = math.min(width, height) * 0.45
+		local distance = reach.Magnitude
+		local pull = distance > 0 and reach / distance * stretchLimit * (1 - math.exp(-distance / (stretchLimit * 4))) or Vector2.zero
+		stretchX:To(pull.X, 0.16, 0.8)
+		stretchY:To(pull.Y, 0.16, 0.8)
+	end, function()
+		spring:To(1, 0.4, 0.5)
+		held = false
+		stretchX:To(0, 0.42, 0.42, settle)
+		stretchY:To(0, 0.42, 0.42, settle)
+		if math.abs(reach.X) < width / 2 + 30 and math.abs(reach.Y) < height / 2 + 30 then callback() end
 	end)
-	self:_connect(hit.Activated, function() callback() end)
+	self:_connect(hit.Activated, function(input)
+		if input and not isPress(input) then callback() end
+	end)
 end
 function Window:_copyLink(options)
 	local copy = setclipboard or toclipboard
@@ -1805,6 +1897,11 @@ function Window:_buildSidebar(options)
 		local current = typed
 		if box.Text == "" then return self:_filter("") end
 		task.delay(0.12, function()
+			if typed ~= current or self.Destroyed then return end
+			for _, tab in ipairs(self.Tabs) do
+				self:_build(tab)
+				while tab.Building do task.wait() end
+			end
 			if typed == current and not self.Destroyed then self:_filter(box.Text) end
 		end)
 	end)
@@ -2131,6 +2228,7 @@ function Window:_showResults(searching, hits, text, keepScroll)
 				any = any or row.Frame.Visible
 			end
 			section:_shape()
+			if section._fold then section._fold(self.Searching) end
 			if self.Searching and any then
 				order += 1
 				self:_say(section.Heading, "Text", tab.Title)
@@ -2156,7 +2254,7 @@ function Window:_showResults(searching, hits, text, keepScroll)
 	task.defer(self._refreshSearch)
 end
 function Window:Tab(options)
-	local tab = setmetatable({Window = self, Title = options.Title or "Tab", Flag = options.Flag or options.Title or "Tab", Sections = {}}, Tab)
+	local tab = setmetatable({Window = self, Title = options.Title or "Tab", Flag = options.Flag or options.Title or "Tab", Sections = {}, Icon = options.Icon, Color = options.Color}, Tab)
 	local row = create("TextButton", {Text = "", AutoButtonColor = false, Size = UDim2.new(1, 0, 0, 46), LayoutOrder = #self.Tabs, BackgroundTransparency = 1}, self.TabList)
 	corner(row)
 	self:_bind(row, "BackgroundColor3", "Hover")
@@ -2165,16 +2263,18 @@ function Window:Tab(options)
 	tab.Row = row
 	tab.Highlight = newSpring(0, 0.22, 1, function(value) row.BackgroundTransparency = 1 - value end)
 	tab.Page = self:_newPage("Page")
+	local nudge = self:_nudge(row)
 	local hovering, pressing = false, false
 	function tab._paint()
 		local selected = self.Selected == tab and not self.Searching
-		tab.Highlight:To((selected and 0.1 or 0) + (pressing and 0.06 or hovering and not selected and 0.05 or 0))
+		tab.Highlight:To(pressing and 0.06 or hovering and not selected and 0.05 or 0)
+		if self.Selected == tab and self.TabPill then self.TabPill.Visible = selected end
 		tab.Label.FontFace = font(selected and SEMIBOLD or REGULAR)
 	end
 	self:_connect(row.MouseEnter, function() hovering = not isTouch() tab._paint() end)
-	self:_connect(row.MouseLeave, function() hovering, pressing = false, false tab._paint() end)
-	self:_connect(row.InputBegan, function(input) if isPress(input) then pressing = true tab._paint() end end)
-	self:_connect(row.InputEnded, function(input) if isPress(input) then pressing = false tab._paint() end end)
+	self:_connect(row.MouseLeave, function() hovering, pressing = false, false nudge(false) tab._paint() end)
+	self:_connect(row.InputBegan, function(input) if isPress(input) then pressing = true nudge(true) tab._paint() end end)
+	self:_connect(row.InputEnded, function(input) if isPress(input) then pressing = false nudge(false) tab._paint() end end)
 	self:_connect(row.Activated, function()
 		self:SelectTab(tab)
 		if self.Narrow then self:SetSidebar(false) end
@@ -2184,17 +2284,63 @@ function Window:Tab(options)
 	task.defer(self._refreshSearch)
 	return tab
 end
+function Window:_nudge(frame)
+	local padding = create("UIPadding", {}, frame)
+	local spring = newSpring(0, 0.2, 0.8, function(value)
+		padding.PaddingLeft, padding.PaddingRight = UDim.new(0, value), UDim.new(0, -value)
+	end, 0.02)
+	return function(pressed)
+		if not pressed and spring.target == 0 then return end
+		if pressed then spring:To(6, 0.2, 0.8) else spring:To(0, 0.4, self.Flat and 0.9 or 0.38) end
+	end
+end
+function Window:_glide(previous, tab)
+	local pill = self.TabPill
+	if not pill then
+		pill = create("Frame", {Name = "TabPill", BackgroundTransparency = 0.9, Size = UDim2.fromScale(1, 1), ZIndex = 0}, tab.Row)
+		corner(pill)
+		self:_bind(pill, "BackgroundColor3", "Hover")
+		self.TabPill = pill
+		self.TabGlide = newSpring(0, 0.38, 0.78, function(value, velocity)
+			local stretch = self.Flat and 0 or math.min(math.abs(velocity) * 0.012, 14)
+			pill.Position, pill.Size = UDim2.fromOffset(0, value - stretch / 2), UDim2.new(1, 0, 1, stretch)
+		end, 0.05)
+		self.PageVeil = self:_bind(create("Frame", {Name = "Lens", Size = UDim2.fromScale(1, 1), Visible = false, ZIndex = 50}, self.Pages), "BackgroundColor3", "Window")
+		self.PageFade = newSpring(0, 0.28, 1, function(value)
+			self.PageVeil.BackgroundTransparency, self.PageVeil.Visible = 1 - math.clamp(value, 0, 1), value > 0.01
+		end)
+		self.PageSlide = newSpring(0, 0.36, 0.86, function(value)
+			if self.SlidingPage then self.SlidingPage.Position = UDim2.fromOffset(0, value) end
+		end, 0.05)
+	end
+	if not previous then
+		pill.Parent = tab.Row
+		return
+	end
+	local distance = (pill.AbsolutePosition.Y - tab.Row.AbsolutePosition.Y) / math.max(self:_scale(), 0.01)
+	pill.Parent = tab.Row
+	self.TabGlide:Snap(distance)
+	self.TabGlide:To(0)
+	if self.SlidingPage then self.SlidingPage.Position = UDim2.new() end
+	self.SlidingPage = tab.Page
+	self.PageFade:Snap(0.85)
+	self.PageFade:To(0)
+	self.PageSlide:Snap(distance > 0 and -18 or 18)
+	self.PageSlide:To(0)
+end
 function Window:SelectTab(tab)
 	if self.Searching then self.SearchBox.Text = "" if self.Searching then self:_filter("") end end
 	local previous = self.Selected
 	if previous == tab then return end
 	self:_closeMenu()
 	self.Selected = tab
+	task.spawn(self._build, self, tab)
 	if previous then
 		previous.Page.Visible = false
 		previous._paint()
 	end
 	tab.Page.Visible = true
+	self:_glide(previous, tab)
 	tab._paint()
 	self:_setPageTitle(tab.Title)
 	task.delay(0.3, self._refreshSearch)
@@ -2222,7 +2368,9 @@ function Tab:Section(options)
 			AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.fromScale(1, 0), LayoutOrder = 3,
 		}, "Secondary", frame)
 		create("UIPadding", {PaddingLeft = UDim.new(0, 20), PaddingRight = UDim.new(0, 20)}, text)
+		section.Note = text
 	end
+	if options.Collapsible then window:_foldable(section, options.Folded == true) end
 	return section
 end
 function Section:_shape()
@@ -2232,14 +2380,17 @@ function Section:_shape()
 	end
 	for index, row in ipairs(visible) do
 		local top, bottom = UDim.new(0, index == 1 and 26 or 0), UDim.new(0, index == #visible and 26 or 0)
-		row.Rounding.TopLeftRadius, row.Rounding.TopRightRadius = top, top
-		row.Rounding.BottomLeftRadius, row.Rounding.BottomRightRadius = bottom, bottom
+		if row.Rounding then
+			row.Rounding.TopLeftRadius, row.Rounding.TopRightRadius = top, top
+			row.Rounding.BottomLeftRadius, row.Rounding.BottomRightRadius = bottom, bottom
+		end
 		row.Line.Visible = index > 1
 	end
 end
 local buildStart = 0
 local function shareFrame()
 	local now = os.clock()
+	if Lazy.building then return end
 	if now - buildStart > 0.1 then buildStart = now end
 	if now - buildStart > 0.008 and coroutine.isyieldable() then
 		task.wait()
@@ -2252,8 +2403,11 @@ function Section:_row(options, height, interactive)
 	local count = #self.Rows
 	local frame = create(interactive and "TextButton" or "Frame", {Size = UDim2.new(1, 0, 0, height or ROW), BackgroundTransparency = 1, LayoutOrder = count + 1}, self.Card)
 	if interactive then frame.Text, frame.AutoButtonColor = "", false end
-	window:_bind(frame, "BackgroundColor3", "Hover")
-	local row = {Frame = frame, Rounding = corner(frame, 0)}
+	local row = {Frame = frame}
+	if interactive then
+		window:_bind(frame, "BackgroundColor3", "Hover")
+		row.Rounding = corner(frame, 0)
+	end
 	local left = 20
 	if options.Icon then
 		local tile = window:_tile(options.Icon, options.Color, 28, {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 16, 0.5, 0)}, frame)
@@ -2289,17 +2443,29 @@ function Section:_row(options, height, interactive)
 	end
 	if interactive then
 		local highlight = newSpring(0, 0.2, 1, function(value) frame.BackgroundTransparency = 1 - value end)
-		window:_connect(frame.MouseLeave, function() highlight:To(0) end)
-		window:_connect(frame.InputBegan, function(input) if isPress(input) then highlight:To(0.1) end end)
-		window:_connect(frame.InputEnded, function(input) if isPress(input) then highlight:To(0) end end)
+		local nudge = window:_nudge(frame)
+		window:_connect(frame.MouseLeave, function() highlight:To(0) nudge(false) end)
+		window:_connect(frame.InputBegan, function(input) if isPress(input) then highlight:To(0.1) nudge(true) end end)
+		window:_connect(frame.InputEnded, function(input) if isPress(input) then highlight:To(0) nudge(false) end end)
 	end
 	return row
 end
 function Section:_register(options, element, kind)
+	if element.Stub == "building" then
+		element.Stub, element.Row = nil, self.Rows[#self.Rows]
+		if element.Flag then
+			Lazy.wrap(self.Window, element, options)
+			self.Window:_attach(element)
+		end
+		return element
+	end
 	element.Kind = kind
+	element.Row, element.Options, element.Section = not element.Stub and self.Rows[#self.Rows] or nil, options, self
+	element.Default = type(element.Value) == "table" and table.clone(element.Value) or element.Value
 	self.Window.LastElement = os.clock()
 	if options.Flag == false then return element end
 	local window = self.Window
+	Lazy.wrap(window, element, options)
 	local base = options.Flag or table.concat({self.Tab.Flag, self.Title or "", options.Title or kind}, "/")
 	local flag, index = base, 1
 	while window.Flags[flag] do
@@ -2309,6 +2475,7 @@ function Section:_register(options, element, kind)
 	element.Flag = flag
 	window.Flags[flag] = element
 	table.insert(window.FlagOrder, flag)
+	window:_prepare(element)
 	if options.Save then
 		element.Save = true
 		function element:GetSaved() return window:_savedValues()[self.Flag] end
@@ -2321,7 +2488,7 @@ function Section:Button(options)
 	local window = self.Window
 	local row = self:_row(options, nil, true)
 	if options.Style ~= "Plain" then window:_bind(row.Label, "TextColor3", options.Destructive and function() return hex("FF383C") end or "Accent") end
-	local element = {}
+	local element = Lazy.adopt(options, {})
 	function element:Press(silent)
 		if not silent then window:_record(element) end
 		if options.Link then window:_copyLink(options) end
@@ -2365,14 +2532,14 @@ function Section:Label(options)
 		self:_shape()
 	end
 	if options.Visible == false then setVisible(false) end
-	return {
+	return Lazy.adopt(options, {
 		SetTitle = function(_, text, ...)
 			row.Search = {text, options.Description or ""}
 			self.Window:_say(row.Label, "Text", text, ...)
 		end,
 		SetValue = function(_, text, ...) self.Window:_say(value, "Text", text, ...) end,
 		SetVisible = function(_, visible) setVisible(visible == true) end,
-	}
+	})
 end
 function Section:Paragraph(options)
 	local window = self.Window
@@ -2386,17 +2553,17 @@ function Section:Paragraph(options)
 	}, "Label", row.Frame)
 	create("UIPadding", {PaddingLeft = UDim.new(0, 20), PaddingRight = UDim.new(0, 20), PaddingTop = UDim.new(0, 15), PaddingBottom = UDim.new(0, 15)}, text)
 	local current = options.Text or ""
-	return {Set = function(_, value, ...)
+	return Lazy.adopt(options, {Set = function(_, value, ...)
 		if value == current and select("#", ...) == 0 then return end
 		current = value
 		row.Search = value
 		window:_say(text, "Text", value, ...)
-	end}
+	end})
 end
 function Section:Switch(options)
 	local window = self.Window
 	local row = self:_row(options)
-	local element = {Value = options.Default == true}
+	local element = Lazy.adopt(options, {Value = options.Default == true})
 	local SIZE, MIN_X, MAX_X = Vector2.new(64, 28), 21, 43
 	local area = create("Frame", {BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -18, 0.5, 0), Size = UDim2.fromOffset(SIZE.X, SIZE.Y), Active = true}, row.Frame)
 	local track = create("Frame", {Size = UDim2.fromScale(1, 1)}, area)
@@ -2410,7 +2577,65 @@ function Section:Switch(options)
 	element._thumb = thumb
 	thumb.move(travel.value)
 	window.SwitchThumbs[thumb] = true
+	local liquid
+	local MIDDLE = (MIN_X + MAX_X) / 2
+	local function rest(value) return value and MAX_X or MIN_X end
+	local function liquidColor()
+		local theme, amount = window.Theme, liquid.on
+		return theme.Card:Lerp(theme.SwitchOff, math.clamp(1 - amount * 2.2, 0, 1)):Lerp(theme.SwitchOn, math.clamp((amount - 0.12) / 0.7, 0, 1))
+	end
+	local function liquidEnd()
+		liquid.view.destroy()
+		liquid = nil
+		travel:Hold(rest(element.Value))
+		on:Snap(element.Value and 1 or 0)
+		thumb.move(travel.value)
+		thumb.Holder.Visible = true
+	end
+	local function liquidStep(dt)
+		if not liquid then return false end
+		if window.Destroyed or not area.Parent then return false end
+		local now, moving = os.clock(), liquid.down
+		if liquid.hold then
+			moving = true
+			if not liquid.down and now > liquid.hold then liquid.hold, liquid.pressTo, liquid.to = nil, 0, rest(element.Value) end
+		end
+		if Glass.ease(liquid, "press", liquid.pressTo, liquid.pressTo > liquid.press and 0.014 or 0.065, dt) then moving = true end
+		if Glass.ease(liquid, "x", liquid.to, 0.07, dt, 0.02) then moving = true end
+		if Glass.ease(liquid, "on", element.Value and 1 or 0, 0.028, dt) then moving = true end
+		local color = liquidColor()
+		track.BackgroundColor3 = color
+		local shift = (liquid.x - MIDDLE) / Glass.Unit
+		liquid.view.mask(1, math.clamp(math.floor(math.abs(shift) / 2 + 0.5), 0, 31), shift < 0, color)
+		local rim = Color3.new(math.min(color.R * 0.9 + 30 / 255, 1), math.min(color.G + 48 / 255, 1), math.min(color.B * 0.9 + 30 / 255, 1))
+		liquid.view.draw(UDim2.fromScale(liquid.x / SIZE.X, 0.5), liquid.press, window:_lensColor(), Glass.brightness(color), rim)
+		if not moving then liquidEnd() end
+		return moving
+	end
+	local function liquidStart()
+		if not liquid then
+			liquid = {view = Glass.view(area, true), x = math.clamp(travel.value, MIN_X, MAX_X), press = 0, on = element.Value and 1 or 0}
+			travel:Stop()
+			on:Hold(element.Value and 1 or 0)
+			thumb.Holder.Visible = false
+		end
+		liquid.down, liquid.dragged, liquid.hold, liquid.pressTo, liquid.to = true, false, nil, 1, MIDDLE
+		liquidStep(0)
+		Glass.run(liquidStep)
+	end
 	local function show(value)
+		if liquid then
+			on:Hold(value and 1 or 0)
+			if not liquid.down then
+				liquid.to = rest(value)
+				Glass.run(liquidStep)
+			end
+			return
+		end
+		if window:_unseen(self.Tab) then
+			on:Snap(value and 1 or 0)
+			return travel:Snap(rest(value))
+		end
 		on:To(value and 1 or 0)
 		travel:To(value and MAX_X or MIN_X, window.Flat and 0.34 or 0.42, window.Flat and 0.5 or 1)
 	end
@@ -2430,9 +2655,23 @@ function Section:Switch(options)
 	window:_drag(area, function()
 		from, moved, shown, began = travel.value, false, element.Value, os.clock()
 		window:_activePage().ScrollingEnabled = false
-		thumb.down()
+		if Glass.ready(window) then return liquidStart() end
 	end, function(delta)
 		local x = delta.X / window:_scale()
+		if liquid then
+			if math.abs(x) > 10 * Glass.Unit then liquid.dragged = true end
+			if not liquid.dragged then return end
+			local wanted, bend = MIDDLE + x, 45 * Glass.Unit
+			if wanted < MIN_X then
+				liquid.to = MIN_X - 31 * Glass.Unit * (1 - math.exp((wanted - MIN_X) / bend))
+			elseif wanted > MAX_X then
+				liquid.to = MAX_X + 21 * Glass.Unit * (1 - math.exp((MAX_X - wanted) / bend))
+			else
+				liquid.to = wanted
+			end
+			if wanted >= MAX_X and not element.Value then commit(true) elseif wanted <= MIN_X and element.Value then commit(false) end
+			return
+		end
 		if math.abs(x) > 4 then moved = true end
 		if not moved then return end
 		local wanted = from + x
@@ -2445,8 +2684,15 @@ function Section:Switch(options)
 		on:To(shown and 1 or 0)
 	end, function()
 		window:_activePage().ScrollingEnabled = true
+		if liquid then
+			local value = not element.Value
+			if liquid.dragged then value = liquid.to > MIDDLE end
+			liquid.down, liquid.hold = false, os.clock() + (liquid.dragged and 0.06 or 0.3)
+			commit(value)
+			liquid.to = rest(value)
+			return Glass.run(liquidStep)
+		end
 		if moved then commit(shown) else commit(not element.Value) end
-		task.delay(math.max(0, 0.16 - (os.clock() - began)), thumb.up)
 	end, true)
 	return self:_register(options, element, "Switch")
 end
@@ -2456,7 +2702,7 @@ function Section:Slider(options)
 	local hasTitle = options.Title ~= nil
 	local extra = hasTitle and options.Description and 16 or 0
 	local row = self:_row({Title = nil, Icon = options.Icon, Color = options.Color}, hasTitle and 78 + extra or ROW)
-	local element = {}
+	local element = Lazy.adopt(options, {})
 	local suffix = options.Suffix or ""
 	local readout
 	if hasTitle then
@@ -2471,18 +2717,19 @@ function Section:Slider(options)
 	end
 	local left, right = row.Left, 20
 	local centre = hasTitle and 54 + extra or ROW / 2
+	local caps = {}
 	local function cap(value, side)
 		if not value then return 0 end
 		local anchor = Vector2.new(side, 0.5)
 		local position = UDim2.new(side, side == 0 and left or -right, 0, centre)
 		if Library:_findIcon(value) then
-			window:_icon(value, 20, "Secondary", {AnchorPoint = anchor, Position = position}, row.Frame)
+			caps[side] = {window:_icon(value, 20, "Secondary", {AnchorPoint = anchor, Position = position}, row.Frame), "ImageTransparency"}
 			return 30
 		end
-		window:_text({
+		caps[side] = {window:_text({
 			Text = tostring(value), TextSize = 14, AnchorPoint = anchor, Position = position, Size = UDim2.fromOffset(44, 20),
 			TextXAlignment = side == 0 and Enum.TextXAlignment.Left or Enum.TextXAlignment.Right,
-		}, "Secondary", row.Frame)
+		}, "Secondary", row.Frame), "TextTransparency"}
 		return 52
 	end
 	left += cap(options.Left, 0)
@@ -2498,18 +2745,30 @@ function Section:Slider(options)
 	window:_bind(fill, "BackgroundColor3", "Accent")
 	local function trackSize() return Vector2.new(math.max(area.AbsoluteSize.X / window:_scale(), THUMB_W + 1), 6) end
 	local thumb
-	thumb = window:_thumb(area, function()
-		return {width = trackSize().X, height = 6, color = fill.BackgroundColor3, rest = base.BackgroundColor3}
-	end)
+	thumb = window:_thumb(area, function() return trackSize().X end)
 	local function place(value, velocity)
 		local x = THUMB_W / 2 + math.clamp(value, 0, 1) * (trackSize().X - THUMB_W)
-		fill.Size = UDim2.new(0, x, 1, 0)
+		fill.Size = UDim2.new(0, x - (Glass.ready(window) and THUMB_W / 2 or 0), 1, 0)
 		thumb.move(x, velocity)
 	end
+	window:_bind(base, "Position", function() return UDim2.new(0, Glass.ready(window) and THUMB_W / 2 or 0, 0.5, 0) end)
+	window:_bind(base, "Size", function() return UDim2.new(1, Glass.ready(window) and -THUMB_W or 0, 0, 6) end)
 	local travel = newSpring(0, 0.35, 1, function(value, velocity) place(value, velocity * trackSize().X) end, 0.0005)
 	window:_connect(area:GetPropertyChangedSignal("AbsoluteSize"), function() place(travel.value) end)
+	window:_bind(fill, "Size", function()
+		local x = THUMB_W / 2 + math.clamp(travel.value, 0, 1) * (trackSize().X - THUMB_W)
+		return UDim2.new(0, x - (Glass.ready(window) and THUMB_W / 2 or 0), 1, 0)
+	end)
+	local liquid, liquidStep
 	local function slide(ratio, response)
-		if window.Flat then travel:Snap(ratio) else travel:To(ratio, response, 1) end
+		if liquid then
+			if not liquid.down then
+				liquid.goal = ratio
+				Glass.run(liquidStep)
+			end
+			return
+		end
+		if window.Flat or window:_unseen(self.Tab) then travel:Snap(ratio) else travel:To(ratio, response, 1) end
 	end
 	local fine = options.Fine
 	if fine and fine.Min <= low and fine.Max >= high then step, fine = fine.Step or 1, nil end
@@ -2549,13 +2808,71 @@ function Section:Slider(options)
 		slide(toRatio(value), 0.35)
 		if changed and not silent then fire(options.Callback, value) end
 	end
+	local function choose(ratio)
+		local value = quantise(fromRatio(ratio))
+		if value == element.Value then return end
+		write(value)
+		fire(options.Callback, value)
+	end
+	function liquidStep(dt)
+		if not liquid then return false end
+		if window.Destroyed or not area.Parent then return false end
+		local width, unit = trackSize().X, Glass.Unit
+		local first, last = THUMB_W / 2, width - THUMB_W / 2
+		local moving = liquid.down
+		if Glass.ease(liquid, "press", liquid.pressTo, liquid.pressTo > liquid.press and 0.014 or 0.06, dt) then moving = true end
+		if not liquid.down and Glass.ease(liquid, "x", first + liquid.goal * (last - first), 0.07, dt, 0.02) then moving = true end
+		local over = liquid.x < first and liquid.x - first or liquid.x > last and liquid.x - last or 0
+		local stretch = 24 * unit * (1 - math.exp(-math.abs(over) / (55 * unit)))
+		local from, to, x = first, last, math.clamp(liquid.x, first, last)
+		if over > 0 then
+			from, to, x = first + stretch * 0.35, last + stretch, last + stretch
+		elseif over < 0 then
+			from, to, x = first - stretch * 0.6, last - stretch * 0.1, first - stretch * 0.6
+		end
+		base.Position, base.Size = UDim2.fromScale(from / width, 0.5), UDim2.new((to - from) / width, 0, 0, 6)
+		fill.Size = UDim2.fromScale((x - from) / (to - from), 1)
+		local left, right = (x - from) / unit, (to - x) / unit
+		local function frame(distance) return math.clamp(math.floor(distance / 2 + 0.5), 0, 46) end
+		local near = right < left
+		liquid.view.mask(1, 47 + frame(near and right or left), near, base.BackgroundColor3)
+		liquid.view.mask(2, frame(left), false, fill.BackgroundColor3, left >= 1)
+		local card = window:_lensColor()
+		local reach = liquid.view.draw(UDim2.fromScale(x / width, 0.5), liquid.press, card, Glass.brightness(card))
+		for side, cap in pairs(caps) do
+			local covered = side == 0 and x - reach < first - 31 * unit or side == 1 and x + reach > last + 31 * unit
+			if Glass.ease(liquid, side, covered and 1 or 0, 0.05, dt) then moving = true end
+			cap[1][cap[2]] = liquid[side]
+		end
+		if not moving then
+			liquid.view.destroy()
+			travel:Hold(liquid.goal)
+			liquid = nil
+			base.Position, base.Size = UDim2.new(0, Glass.ready(window) and THUMB_W / 2 or 0, 0.5, 0), UDim2.new(1, Glass.ready(window) and -THUMB_W or 0, 0, 6)
+			place(travel.value)
+			thumb.Holder.Visible = true
+		end
+		return moving
+	end
 	local from, before
 	window:_drag(area, function(input)
 		window:_activePage().ScrollingEnabled = false
 		before = element.Value
 		local x = (input.Position.X - area.AbsolutePosition.X) / window:_scale()
+		if Glass.ready(window) then
+			local width = trackSize().X
+			if not liquid then
+				liquid = {view = Glass.view(area, false), x = THUMB_W / 2 + math.clamp(travel.value, 0, 1) * (width - THUMB_W), press = 0, goal = travel.value, [0] = 0, [1] = 0}
+				travel:Stop()
+				thumb.Holder.Visible = false
+			end
+			if math.abs(x - liquid.x) >= 95 * Glass.Unit then liquid.x = x end
+			liquid.down, liquid.pressTo, liquid.from = true, 1, liquid.x
+			choose(math.clamp((liquid.x - THUMB_W / 2) / (width - THUMB_W), 0, 1))
+			liquidStep(0)
+			return Glass.run(liquidStep)
+		end
 		from = math.abs(x - thumb.x) < 26 and travel.value or math.clamp((x - THUMB_W / 2) / (trackSize().X - THUMB_W), 0, 1)
-		thumb.down()
 		slide(from, 0.12)
 		local value = quantise(fromRatio(from))
 		if value ~= element.Value then
@@ -2563,6 +2880,10 @@ function Section:Slider(options)
 			fire(options.Callback, value)
 		end
 	end, function(delta)
+		if liquid then
+			liquid.x = liquid.from + delta.X / window:_scale()
+			return choose(math.clamp((liquid.x - THUMB_W / 2) / (trackSize().X - THUMB_W), 0, 1))
+		end
 		local position = math.clamp(from + delta.X / window:_scale() / (trackSize().X - THUMB_W), 0, 1)
 		slide(position, 0.09)
 		local value = quantise(fromRatio(position))
@@ -2572,8 +2893,13 @@ function Section:Slider(options)
 		end
 	end, function()
 		window:_activePage().ScrollingEnabled = true
+		if liquid then
+			liquid.down, liquid.pressTo, liquid.goal = false, 0, toRatio(element.Value)
+			Glass.run(liquidStep)
+			if element.Value ~= before then window:_record(element) end
+			return
+		end
 		slide(toRatio(element.Value), 0.3)
-		thumb.up()
 		if element.Value ~= before then window:_record(element) end
 	end, true)
 	return self:_register(options, element, "Slider")
@@ -2581,7 +2907,7 @@ end
 function Section:Textbox(options)
 	local window = self.Window
 	local row = self:_row(options)
-	local element = {Value = tostring(options.Default or "")}
+	local element = Lazy.adopt(options, {Value = tostring(options.Default or "")})
 	local box = create("TextBox", {
 		BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -20, 0, 0),
 		Size = options.Title and UDim2.new(0.5, -20, 1, 0) or UDim2.new(1, -row.Left - 20, 1, 0),
@@ -2610,7 +2936,7 @@ end
 function Section:Dropdown(options)
 	local window = self.Window
 	local row = self:_row(options, nil, true)
-	local element = {Values = options.Values or {}, Multi = options.Multi == true}
+	local element = Lazy.adopt(options, {Values = options.Values or {}, Multi = options.Multi == true})
 	element.Value = options.Default or (element.Multi and {} or nil)
 	element._chevron = window:_icon("chevrons-up-down", 15, "Tertiary", {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -18, 0.5, 0)}, row.Frame)
 	local label = window:_text({
@@ -2743,6 +3069,32 @@ function Window:_openMenu(element, anchor)
 			if element.Multi then check.Visible = element:_isSelected(value) else self:_closeMenu() end
 		end)
 		rows[index] = {item = item, check = check, caption = caption}
+		local pulled, target = 0, nil
+		local scrolls = #values * rowHeight > view + 1
+		self:_drag(item, function(input)
+			if self.Flat or menu.closing or scrolls and input.UserInputType == Enum.UserInputType.Touch then return false end
+			pulled, target = 0, nil
+			menu.press()
+		end, function(delta, changed)
+			if menu.closing then return end
+			pulled = math.max(pulled, delta.Magnitude)
+			menu.pull(delta.X / scale, delta.Y / scale)
+			target = nil
+			if scrolls or pulled < 10 or not changed then return end
+			for place, row in pairs(rows) do
+				local low, size = row.item.AbsolutePosition, row.item.AbsoluteSize
+				local point = changed.Position
+				if point.X > low.X and point.X < low.X + size.X and point.Y > low.Y and point.Y < low.Y + size.Y then
+					target, menu.hovered = place, row.item
+				end
+			end
+			menu.paint()
+		end, function()
+			menu.release()
+			if menu.closing or not target or target == index then return end
+			element:_choose(found[target])
+			if element.Multi then rows[target].check.Visible = element:_isSelected(found[target]) else self:_closeMenu() end
+		end)
 	end
 	local function removeRow(index)
 		local row = rows[index]
@@ -2792,15 +3144,20 @@ function Window:_openMenu(element, anchor)
 	end
 	list:GetPropertyChangedSignal("CanvasPosition"):Connect(showRows)
 	showRows()
-	menu.spring = newSpring(0, 0.37, 0.76, function(value)
+	local pullX, pullY, swell
+	local function drawMenu(value)
 		local amount = math.max(value, 0)
 		local tx, ty, tw, th = trigger()
 		local w, h = lerp(tw, width, amount), lerp(th, height, amount)
 		local px, py = lerp(tx, x, math.clamp(amount, 0, 1)), lerp(ty, y, math.clamp(amount, 0, 1))
+		local sx, sy = pullX and pullX.value or 0, pullY and pullY.value or 0
+		local grown = swell and swell.value or 0
+		local wide, tall = math.abs(sx) * 1.3 - math.abs(sy) * 0.5 + grown * w * 0.07, math.abs(sy) * 1.3 - math.abs(sx) * 0.5 + grown * h * 0.05
+		px, py, w, h = px + sx - wide / 2, py + sy - tall / 2, w + wide, h + tall
 		glass.Holder.Position = UDim2.fromOffset(px, py)
 		glass.Holder.Size = UDim2.fromOffset(w, h)
 		glass.Backdrop.Position = UDim2.fromOffset(x - px, y - py)
-		glass.Content.Position = UDim2.fromOffset(x - px, y - py)
+		glass.Content.Position = UDim2.fromOffset(x - px + sx, y - py + sy)
 		local shown = math.clamp(amount / 0.4, 0, 1)
 		shown = shown * shown * (3 - 2 * shown)
 		glass.Group.GroupTransparency = 1 - shown
@@ -2812,7 +3169,28 @@ function Window:_openMenu(element, anchor)
 		local hidden = 1 - math.clamp((amount - 0.4) / 0.4, 0, 1)
 		for _, item in ipairs(fades) do item[1][item[2]] = hidden end
 		menu.paint()
-	end)
+	end
+	menu.spring = newSpring(0, 0.44, 0.6, drawMenu)
+	pullX, pullY = newSpring(0, 0.16, 0.8, function() drawMenu(menu.spring.value) end, 0.02), newSpring(0, 0.16, 0.8, function() drawMenu(menu.spring.value) end, 0.02)
+	swell = newSpring(0, 0.28, 0.6, function() drawMenu(menu.spring.value) end)
+	function menu.press() swell:To(1, 0.28, 0.6) end
+	function menu.pull(x, y)
+		local distance = math.sqrt(x * x + y * y)
+		local reach = distance > 0 and 44 * (1 - math.exp(-distance / 110)) / distance or 0
+		pullX:To(x * reach, 0.16, 0.8)
+		pullY:To(y * reach, 0.16, 0.8)
+	end
+	function menu.release()
+		swell:To(0, 0.42, 0.42)
+		pullX:To(0, 0.46, 0.34)
+		pullY:To(0, 0.46, 0.34)
+	end
+	self:_drag(glass.Holder, function()
+		if self.Flat or menu.closing then return false end
+		menu.press()
+	end, function(delta)
+		if not menu.closing then menu.pull(delta.X / scale, delta.Y / scale) end
+	end, function() menu.release() end)
 	menu.spring.update(0)
 	menu.spring:To(1)
 	shield.Activated:Connect(function() self:_closeMenu() end)
@@ -2836,10 +3214,30 @@ function Window:_removeFadingMenu()
 end
 local BANNER, BANNER_GAP, MAX_BANNERS = 350, 10, 3
 local BANNER_OPACITY = 0.6
+local NOTICE_TYPES = {
+	Success = {Icon = "circle-check", Color = hex("34C759")},
+	Warning = {Icon = "triangle-alert", Color = hex("FF9F0A")},
+	Error = {Icon = "circle-x", Color = hex("FF383C")},
+	Info = {Icon = "info", Color = hex("0088FF")},
+}
 function Window:Notify(options)
 	regainRights()
 	if type(options) ~= "table" then options = {Text = tostring(options)} end
-	local banner = {}
+	local style = NOTICE_TYPES[options.Type]
+	if style then
+		options = table.clone(options)
+		options.Icon, options.Color = options.Icon or style.Icon, options.Color or style.Color
+	end
+	local key = table.concat({tostring(options.Type), tostring(options.Title), tostring(options.Text)}, "\n")
+	if not options.Buttons then
+		for _, open in ipairs(self.Banners) do
+			if open.key == key and not open.closing and open.again then
+				open.again()
+				return open
+			end
+		end
+	end
+	local banner = {key = key, asks = options.Buttons ~= nil and #options.Buttons > 0}
 	function banner.Dismiss()
 		if banner.closing then return end
 		banner.closing = true
@@ -2869,7 +3267,7 @@ function Window:_showBanner(banner, options)
 		local ok, bounds = pcall(function()
 			return measureText(message, 14, textRoom)
 		end)
-		lines = math.clamp(math.ceil((ok and bounds.Y or 17) / 17 - 0.2), 1, 4)
+		lines = math.clamp(math.ceil((ok and bounds.Y or 17) / 17 - 0.2), 1, 9)
 	end
 	if self.Destroyed or banner.closing then return end
 	local bodyHeight = math.max(64, 14 + 20 + lines * 17 + 13)
@@ -2879,7 +3277,7 @@ function Window:_showBanner(banner, options)
 	}, self.Gui)
 	banner.holder, banner.height, banner.scale, banner.phone = holder, height * scale, scale, phone
 	corner(holder, 24)
-	create("UIScale", {Scale = scale}, holder)
+	local bannerZoom = create("UIScale", {Scale = scale}, holder)
 	local group = create("CanvasGroup", {Name = "Glass", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 0}, holder)
 	corner(group, 24)
 	local world = create("Frame", {Name = "World", Size = UDim2.fromScale(1, 1), ZIndex = 0}, group)
@@ -2887,7 +3285,7 @@ function Window:_showBanner(banner, options)
 	local tint = create("Frame", {Name = "Tint", Size = UDim2.fromScale(1, 1), ZIndex = 2}, group)
 	local paintWorld = self:_worldBlur(world, Vector2.new(BANNER, height), scale)
 	self:_bind(tint, "BackgroundColor3", function(theme) return self:_glassColor(theme, true) end)
-	self:_bind(tint, "BackgroundTransparency", function() return self:_isSolid() and 0 or 1 - BANNER_OPACITY end)
+	self:_bind(tint, "BackgroundTransparency", function() return self:_isSolid() and 0 or self.Tinted and 0.5 or 1 - BANNER_OPACITY end)
 	create("UIShadow", {BlurRadius = UDim.new(0, 28), Offset = UDim2.fromOffset(0, 8), Color = Color3.new(), Transparency = 0.72}, holder)
 	self:_edge(holder)
 	local iconPlace = {Position = UDim2.fromOffset(15, bodyHeight / 2 - 19)}
@@ -2900,7 +3298,17 @@ function Window:_showBanner(banner, options)
 	end
 	local top = (bodyHeight - 20 - lines * 17) / 2
 	self:_text({Text = title, FontFace = font(SEMIBOLD), TextSize = 15, Position = UDim2.fromOffset(textLeft, top), Size = UDim2.fromOffset(textRoom - 64, 20)}, "Label", holder)
-	self:_text({
+	local count, bounce = 1, newSpring(1, 0.4, 0.4, function(value) bannerZoom.Scale = scale * value end)
+	local when
+	function banner.again()
+		count += 1
+		banner.remaining = options.Duration or 5
+		when.FontFace = font(SEMIBOLD)
+		self:_say(when, "Text", "x" .. count)
+		bounce:Hold(1.05)
+		bounce:To(1)
+	end
+	when = self:_text({
 		Text = "now", TextSize = 12, TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -18, 0, top), Size = UDim2.fromOffset(64, 20),
 	}, "Secondary", holder)
 	if lines > 0 then
@@ -2911,14 +3319,13 @@ function Window:_showBanner(banner, options)
 	end
 	for index, spec in ipairs(buttons) do
 		local width = (BANNER - 30 - (#buttons - 1) * 8) / #buttons
-		local button = create("TextButton", {
-			AutoButtonColor = false, Text = self:Translate(spec.Title or "OK"), FontFace = font(MEDIUM), TextSize = 14, TextTruncate = Enum.TextTruncate.AtEnd,
-			Position = UDim2.fromOffset(15 + (index - 1) * (width + 8), bodyHeight - 2), Size = UDim2.fromOffset(width, 34), ZIndex = 3,
+		local button = create("Frame", {
+			Name = "BannerButton", Position = UDim2.fromOffset(15 + (index - 1) * (width + 8) + width / 2, bodyHeight + 15), Size = UDim2.fromOffset(width, 34), ZIndex = 3,
 		}, holder)
 		corner(button)
 		self:_bind(button, "BackgroundColor3", "Fill")
-		self:_bind(button, "TextColor3", "Label")
-		button.Activated:Connect(function()
+		self:_text({Text = spec.Title or "OK", FontFace = font(MEDIUM), TextSize = 14, TextXAlignment = Enum.TextXAlignment.Center, Size = UDim2.fromScale(1, 1)}, "Label", button)
+		self:_pressable(button, 0.05, function()
 			banner.Dismiss()
 			fire(spec.Callback)
 		end)
@@ -2952,10 +3359,13 @@ function Window:_showBanner(banner, options)
 	self:_stackBanners(banner)
 	place()
 	banner.shown:To(1)
-	while #self.Banners > MAX_BANNERS do self.Banners[#self.Banners].Dismiss() end
+	for index = #self.Banners, 2, -1 do
+		local open = self.Banners[index]
+		if #self.Banners > MAX_BANNERS and not open.asks then open.Dismiss() end
+	end
 	task.spawn(function()
-		while task.wait(0.1) and holder.Parent and not banner.closing and not self.Destroyed do
-			if not self:_isSolid() then paintWorld(captured, 0.4) end
+		while task.wait(phone and 0.5 or 0.25) and holder.Parent and not banner.closing and not self.Destroyed do
+			if not self:_isSolid() then paintWorld(captured, 0.6) end
 		end
 	end)
 	local hovering, moved = false, false
@@ -2978,11 +3388,11 @@ function Window:_showBanner(banner, options)
 			fire(options.Callback)
 		end
 	end)
-	local remaining = options.Duration or 5
-	if remaining <= 0 then return end
-	while remaining > 0 and not banner.closing and not self.Destroyed do
+	banner.remaining = options.Duration or 5
+	if banner.remaining <= 0 then return end
+	while banner.remaining > 0 and not banner.closing and not self.Destroyed do
 		local passed = task.wait(0.1)
-		if not hovering and not self.ActiveInput then remaining -= passed end
+		if not hovering and not self.ActiveInput then banner.remaining -= passed end
 	end
 	if not self.Destroyed then banner.Dismiss() end
 end
@@ -2997,10 +3407,26 @@ end
 local PROMPT_W, PROMPT_H = 380, 432
 function Library:CreateKeyPrompt(options)
 	local prompt = newBase(options)
+	local remembered = options.SaveKey and prompt:_read("start", "key")
+	local expired = false
+	if remembered and type(remembered.key) == "string" then
+		local ok, valid = pcall(options.Validate, remembered.key)
+		if ok and valid then
+			prompt.Destroyed = true
+			function prompt.Destroy() end
+			fire(options.Callback, remembered.key)
+			return prompt
+		end
+		if ok then
+			prompt:_delete("start", "key")
+			expired = true
+		end
+	end
 	if options.Translations then self:AddTranslations(options.Translations) end
 	prompt:SetLanguage(options.Language or "Auto")
 	local gui = newGui()
 	prompt.Gui = gui
+	if not prompt.Flat then Glass.load() end
 	local dim = create("Frame", {BackgroundColor3 = Color3.new(), BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Active = true}, gui)
 	local holder = create("Frame", {BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(PROMPT_W, PROMPT_H), ZIndex = 2}, gui)
 	corner(holder, RADIUS * 1.4)
@@ -3057,7 +3483,8 @@ function Library:CreateKeyPrompt(options)
 		end
 		return glass
 	end
-	local field = glassPanel({Name = "Field", Position = UDim2.fromOffset(24, 196), Size = UDim2.new(1, -48, 0, 50)}).Content
+	local fieldGlass = glassPanel({Name = "Field", Position = UDim2.fromOffset(24, 196), Size = UDim2.new(1, -48, 0, 50)})
+	local field = fieldGlass.Content
 	prompt:_icon("key-round", 18, "Tertiary", {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 19, 0.5, 0)}, field)
 	local box = create("TextBox", {
 		BackgroundTransparency = 1, Position = UDim2.fromOffset(48, 0), Size = UDim2.new(1, -68, 1, 0), FontFace = font(), TextSize = 16,
@@ -3066,6 +3493,25 @@ function Library:CreateKeyPrompt(options)
 	prompt:_bind(box, "TextColor3", "Label")
 	prompt:_bind(box, "PlaceholderColor3", "Tertiary")
 	prompt:_say(box, "PlaceholderText", "Key")
+	local glow = create("Frame", {Name = "Glow", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 6}, fieldGlass.Holder)
+	corner(glow)
+	local ring = prompt:_bind(create("UIStroke", {Thickness = 2, Transparency = 1, BorderStrokePosition = Enum.BorderStrokePosition.Inner}, glow), "Color", "Accent")
+	local halo = prompt:_bind(create("UIShadow", {BlurRadius = UDim.new(0, 16), Offset = UDim2.new(), Transparency = 1, ShowBehindParent = true, ZIndex = -1}, glow), "Color", "Accent")
+	local lit = newSpring(0, 0.3, 1, function(value)
+		ring.Transparency, halo.Transparency = 1 - 0.9 * math.clamp(value, 0, 1), prompt.Flat and 1 or 1 - 0.35 * math.clamp(value, 0, 1)
+	end)
+	prompt:_connect(box.Focused, function() lit:To(1) end)
+	prompt:_connect(box.FocusLost, function() lit:To(0) end)
+	local readClipboard = getclipboard or readclipboard or fromclipboard
+	if type(readClipboard) == "function" then
+		box.Size = UDim2.new(1, -108, 1, 0)
+		local paste = create("Frame", {Name = "Paste", BackgroundTransparency = 1, Position = UDim2.new(1, -26, 0.5, 0), Size = UDim2.fromOffset(36, 36), ZIndex = 7}, fieldGlass.Holder)
+		prompt:_icon("clipboard-paste", 18, "Secondary", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5)}, paste)
+		prompt:_pressable(paste, 0.14, function()
+			local ok, text = pcall(readClipboard)
+			if ok and type(text) == "string" then box.Text = string.match(text, "^%s*(.-)%s*$") end
+		end)
+	end
 	local status = line(252, 20, 13, "Secondary", {})
 	local shown = 0
 	local function say(text, failed)
@@ -3133,7 +3579,10 @@ function Library:CreateKeyPrompt(options)
 		say("Checking…")
 		local ok, valid = pcall(options.Validate, key)
 		if prompt.Destroyed then return end
-		if ok and valid then return succeed(key) end
+		if ok and valid then
+			if options.SaveKey then prompt:_write("start", "key", {key = key}) end
+			return succeed(key)
+		end
 		if not ok then warn("[SilenceUI] key check failed: " .. tostring(valid)) end
 		busy = false
 		box.Text = ""
@@ -3145,6 +3594,7 @@ function Library:CreateKeyPrompt(options)
 	end
 	if options.Footer then line(401, 18, 12, "Tertiary", {Text = options.Footer}) end
 	prompt:_connect(box.FocusLost, function(enter) if enter then submit() end end)
+	if expired then say("Your saved key no longer works.", true) end
 	local count = 0
 	local function round(name, icon, callback)
 		local glass = prompt:_glass({Name = name, Size = UDim2.fromOffset(34, 34), Position = UDim2.new(1, -33 - count * 42, 0, 33), ZIndex = 8}, nil, root, true)
@@ -3218,6 +3668,7 @@ function Window:SetLiquidGlass(on)
 	local flat = on == false
 	if self.Destroyed or self.Flat == flat then return end
 	self.Flat = flat
+	if not flat then Glass.load() end
 	self:_closeMenu()
 	self:_showShadows()
 	if self._nameTint then self._nameTint() end
@@ -3338,6 +3789,40 @@ function Window:LoadConfig(name)
 end
 function Window:DeleteConfig(name) return self:_delete("configs", name) end
 function Window:ListConfigs() return self:_list("configs") end
+function Window:IsAutoSaving()
+	local chosen = self:GetStart().autosave
+	if chosen == nil then return self.AutoSave == true end
+	return chosen
+end
+function Window:SetAutoSave(on)
+	self.Saving = on == true
+	self:SetStart("autosave", self.Saving)
+	if self.Saving then self:_writeAutoSave() end
+end
+function Window:_writeAutoSave()
+	self.SavePending = nil
+	return self:_write("start", "autosave", {version = 1, values = self:_configValues()})
+end
+function Window:_autoSave()
+	if not self.Saving or not self.SaveReady or self.Destroyed or self.SavePending then return end
+	local token = {}
+	self.SavePending = token
+	task.delay(1, function()
+		if self.SavePending == token and not self.Destroyed then self:_writeAutoSave() end
+	end)
+end
+function Window:_startAutoSave()
+	self.LastElement = os.clock()
+	self.Saving = self:IsAutoSaving()
+	task.spawn(function()
+		if not self:_waitForStart() then return end
+		local data = self.Saving and self:_read("start", "autosave")
+		if data and type(data.values) == "table" then
+			self:_apply(data.values, function(element) return not element.Save and not element.Touched end)
+		end
+		self.SaveReady = true
+	end)
+end
 function Window:SaveSession()
 	return self:_write("start", "session", {version = 1, user = Players.LocalPlayer.UserId, time = os.time(), values = self:_configValues()})
 end
@@ -3380,6 +3865,10 @@ function Window:_record(element)
 	if element.Save then
 		element.Restored = true
 		self:_saveValue(element)
+	end
+	if element.Flag and not element.Save then
+		element.Touched = true
+		self:_changed(element)
 	end
 	local recording = self.Recording
 	if not recording or not element.Flag then return end
@@ -3482,7 +3971,7 @@ function Window:AddAppearanceTab()
 	local themes = sortedKeys(Library.Themes)
 	table.insert(themes, 1, "Auto")
 	look:Dropdown({Title = "Theme", Values = themes, Default = self.ThemeChoice, Flag = "SilenceUI/Theme", Save = true, Callback = function(name) self:SetTheme(name) end})
-	look:Dropdown({Title = "Accent", Values = sortedKeys(Library.Accents), Default = "Blue", Flag = "SilenceUI/Accent", Save = true, Callback = function(name) self:SetAccent(Library.Accents[name]) end})
+	look:ColorPicker({Title = "Accent", Default = self.Theme.Accent, Flag = "SilenceUI/Accent", Save = true, Callback = function(color) self:SetAccent(color) end})
 	if not self.LanguagePicker then look:LanguagePicker() end
 	local clocks = {Auto = "Auto", ["12-Hour"] = "12h", ["24-Hour"] = "24h"}
 	local shown = "Auto"
@@ -3493,19 +3982,21 @@ function Window:AddAppearanceTab()
 	end})
 	look:Dropdown({Title = "Effects", Values = {"Auto", "High", "Low"}, Default = self.Quality, Flag = "SilenceUI/Effects", Save = true, Callback = function(value) self:SetQuality(value) end})
 	look:Switch({Title = "Liquid Glass", Default = not self.Flat, Flag = "SilenceUI/LiquidGlass", Save = true, Callback = function(value) self:SetLiquidGlass(value) end})
-	look:Switch({Title = "Tinted Glass", Flag = "SilenceUI/Tinted", Save = true, Callback = function(value) self:SetTinted(value) end})
-	local tint = look.Rows[#look.Rows]
+	local tint = look:Switch({Title = "Tinted Glass", Flag = "SilenceUI/Tinted", Save = true, Callback = function(value) self:SetTinted(value) end})
 	function self._nameTint()
+		if not tint.Row then return end
 		local title = self.Flat and "Tinted Elements" or "Tinted Glass"
-		tint.Search = {title, ""}
-		self:_say(tint.Label, "Text", title)
+		tint.Row.Search = {title, ""}
+		self:_say(tint.Row.Label, "Text", title)
 	end
-	self._nameTint()
+	tab.Ready = self._nameTint
+	if tab.Built then self._nameTint() end
 	return tab
 end
 function Window:AddConfigTab()
 	local tab = self:Tab({Title = "Configs & Macros", Icon = "folder", Color = hex("0088FF")})
 	local configs = tab:Section({Title = "Configs", Description = not canSave and "This executor cannot save files." or nil})
+	configs:Switch({Title = "Auto Save", Description = "Remembers everything you change for next time", Default = self:IsAutoSaving(), Flag = false, Callback = function(value) self:SetAutoSave(value) end})
 	local configName = configs:Textbox({Title = "Name", Placeholder = "My Config", Flag = false})
 	local saved = configs:Dropdown({Title = "Saved Config", Values = self:ListConfigs(), Flag = false, Callback = function(name) configName:Set(name, true) end})
 	local configStatus = configs:Label({Title = "Status", Value = "Ready"})
@@ -3551,6 +4042,24 @@ function Window:AddConfigTab()
 		Title = "Load on Start", Values = startChoices(self:ListConfigs()), Default = start.config or "Off", Flag = false,
 		Callback = function(name) self:SetStart("config", name ~= "Off" and name or nil) end,
 	})
+	local share = tab:Section({Title = "Share", Description = "The code only holds the settings you changed"})
+	share:Button({Title = "Copy My Setup", Flag = false, Callback = function()
+		local code, count = self:ExportCode()
+		local copy = setclipboard or toclipboard
+		if count == 0 then return self:Notify({Type = "Info", Title = "Nothing to share yet", Text = "Change a setting first."}) end
+		if type(copy) ~= "function" or not pcall(copy, code) then return self:Notify({Type = "Error", Title = "Could not copy", Text = "This executor cannot copy text."}) end
+		self:Notify({Type = "Success", Title = "Setup copied", Text = "Send it to a friend. Settings in it: " .. count})
+	end})
+	local codeBox = share:Textbox({Title = "Setup Code", Placeholder = "Paste a code", Flag = false})
+	share:Button({Title = "Load Setup Code", Flag = false, Callback = function()
+		self:ImportCode(codeBox.Value)
+		codeBox:Set("", true)
+	end})
+	local top = tab:Section({Title = "Dynamic Island"})
+	top:Switch({Title = "Show Dynamic Island", Description = "Shows what is running at the top of your screen", Default = not self.IslandOff, Flag = "SilenceUI/StatusPill", Save = true, Callback = function(value)
+		self.IslandOff = not value
+		if self.Island then self.Island.refresh() end
+	end})
 	local macros = tab:Section({Title = "Macros"})
 	local macroName = macros:Textbox({Title = "Name", Placeholder = "My Macro", Flag = false})
 	local savedMacros = macros:Dropdown({Title = "Saved Macro", Values = self:ListMacros(), Flag = false, Callback = function(name) macroName:Set(name, true) end})
@@ -3593,7 +4102,7 @@ function Window:AddConfigTab()
 	if start.config or start.macro then
 		task.spawn(function()
 			if not self:_waitForStart() then return end
-			if start.config then
+			if start.config and not (self:IsAutoSaving() and self:_read("start", "autosave")) then
 				local ok = self:LoadConfig(start.config)
 				configStatus:SetValue(ok and "Loaded" or "Not found")
 				self:Notify({Title = "Config", Icon = "folder", Text = self:Translate(ok and "{} loaded." or "{} was not found.", start.config)})
@@ -3609,6 +4118,699 @@ function Window:AddConfigTab()
 	end
 	return tab
 end
+function Window:_changed(element)
+	self:_autoSave()
+	if element.Kind == "Switch" and element.Options.Status then self:_follow(element) end
+end
+local Keys = {
+	Kinds = {Switch = true, Button = true, Dropdown = true, Keybind = true},
+	Names = {LeftControl = "Ctrl", RightControl = "R Ctrl", LeftShift = "Shift", RightShift = "R Shift", LeftAlt = "Alt", RightAlt = "R Alt", Return = "Enter",
+		One = "1", Two = "2", Three = "3", Four = "4", Five = "5", Six = "6", Seven = "7", Eight = "8", Nine = "9", Zero = "0"},
+}
+function Keys.read(key)
+	if typeof(key) == "EnumItem" then return key.Name end
+	return type(key) == "string" and key ~= "" and key or nil
+end
+function Window:_startKeys()
+	self.Bound = {}
+	self.KeyStore = self:_read("start", "keybinds") or {}
+	self:_connect(UserInputService.InputBegan, function(input, processed)
+		local listening = self.Listening
+		local isKey = input.UserInputType == Enum.UserInputType.Keyboard
+		if listening then
+			if not isKey then
+				if isPress(input) and os.clock() - self.ListenStart > 0.2 then self:_listen(nil) end
+				return
+			end
+			local name = input.KeyCode.Name
+			self:_listen(nil)
+			if name == "Escape" or name == "Unknown" or input.KeyCode == self.MenuKey then return end
+			self:SetKeybind(listening, name ~= "Backspace" and name or nil, listening.KeyMode)
+			return
+		end
+		if processed or not isKey or UserInputService:GetFocusedTextBox() then return end
+		for _, element in ipairs(self.Bound) do
+			if element.Key == input.KeyCode.Name then self:_useKey(element, true) end
+		end
+	end)
+	self:_connect(UserInputService.InputEnded, function(input)
+		if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+		for _, element in ipairs(self.Bound) do
+			if element.Key == input.KeyCode.Name and element.KeyDown then
+				element.KeyDown = nil
+				self:_useKey(element, false)
+			end
+		end
+	end)
+end
+function Window:_useKey(element, down)
+	local text
+	local hold = element.KeyMode == "Hold" and (element.Kind == "Switch" or element.Kind == "Keybind")
+	if hold and down then element.KeyDown = true end
+	if element.Kind == "Switch" then
+		local value = down
+		if not hold then value = not element.Value end
+		element:Set(value)
+		self:_record(element)
+		text = value and "On" or "Off"
+	elseif element.Kind == "Keybind" then
+		if hold then
+			element.State = down
+		elseif element.KeyMode == "Toggle" then
+			element.State = not element.State
+		else
+			element.State = nil
+		end
+		fire(element.Options.Callback, element.State)
+		text = element.State == nil and "Pressed" or element.State and "On" or "Off"
+	elseif element.Kind == "Button" then
+		element:Press()
+		text = "Pressed"
+	elseif not element.Multi and #element.Values > 0 then
+		element:_choose(element.Values[(table.find(element.Values, element.Value) or 0) % #element.Values + 1])
+		text = tostring(element.Value)
+	end
+	if text and not element.Options.Status then
+		self:_flash({Title = element.Options.Title or element.Kind, Text = text, Icon = element.Options.Icon or element.Section.Tab.Icon, Color = element.Options.Color or element.Section.Tab.Color})
+	end
+end
+function Window:SetKeybind(element, key, mode)
+	element.Key, element.KeyMode, element.KeyDown = Keys.read(key), mode or element.KeyMode, nil
+	if element.Kind == "Keybind" then element.Value = element.Key or "" end
+	self.KeyStore[element.Flag] = {key = element.Key or "", mode = element.KeyMode}
+	self:_write("start", "keybinds", self.KeyStore)
+	self:_showKey(element)
+end
+function Window:_listen(element)
+	local previous = self.Listening
+	self.Listening, self.ListenStart = element, os.clock()
+	if previous then self:_showKey(previous) end
+	if element then self:_showKey(element) end
+end
+function Window:_showKey(element)
+	if not element.Row then return end
+	local listening, atEnd = self.Listening == element, element.Kind == "Keybind"
+	local visible = (element.Key ~= nil or listening or atEnd) and UserInputService.KeyboardEnabled
+	local chip = element.Chip
+	if not chip then
+		if not visible then return end
+		local button = create("TextButton", {Name = "Key", Text = "", AutoButtonColor = false, AnchorPoint = Vector2.new(1, 0.5), Size = UDim2.fromOffset(28, 28), ZIndex = 6}, element.Row.Frame)
+		corner(button, 9)
+		chip = {button = button, label = self:_text({FontFace = font(SEMIBOLD), TextSize = 13, TextXAlignment = Enum.TextXAlignment.Center, TextTruncate = Enum.TextTruncate.None, Size = UDim2.fromScale(1, 1)}, "Secondary", button)}
+		element.Chip = chip
+		if element._label then self:_connect(element._label:GetPropertyChangedSignal("TextBounds"), function() self:_placeKey(element) end) end
+		self:_connect(button.Activated, function() self:_listen(self.Listening ~= element and element or nil) end)
+		self:_connect(button.InputBegan, function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton2 and element.Key and (element.Kind == "Switch" or atEnd) then
+				self:SetKeybind(element, element.Key, element.KeyMode == "Hold" and "Toggle" or "Hold")
+			end
+		end)
+	end
+	chip.button.Visible = visible
+	self:_bind(chip.button, "BackgroundColor3", listening and "Accent" or "Fill")
+	self:_bind(chip.label, "TextColor3", function(theme) return listening and Color3.new(1, 1, 1) or element.Key and theme.Label or theme.Secondary end)
+	local text = listening and "Press a key" or element.Key and (Keys.Names[element.Key] or element.Key) or "Set key"
+	if element.Key and not listening and element.KeyMode == "Hold" then text = text .. " (hold)" end
+	self:_say(chip.label, "Text", text)
+	task.spawn(function()
+		local width = textWidth(self:Translate(text), 13, SEMIBOLD) + 18
+		if self.Destroyed then return end
+		chip.button.Size = UDim2.fromOffset(math.max(width, 28), 28)
+		self:_placeKey(element)
+	end)
+end
+function Window:_placeKey(element)
+	local right = 18
+	if element.Kind == "Switch" then
+		right = 94
+	elseif element._label then
+		right = 52 + math.min(element._label.TextBounds.X, element._label.AbsoluteSize.X) / math.max(self:_scale(), 0.01)
+	end
+	element.Chip.button.Position = UDim2.new(1, -right, 0.5, 0)
+end
+function Section:Keybind(options)
+	local window = self.Window
+	local row = self:_row(options, nil, true)
+	local element = Lazy.adopt(options, {Value = Keys.read(options.Default) or "", KeyMode = options.Mode or "Press"})
+	function element:Set(value) window:SetKeybind(self, value, self.KeyMode) end
+	window:_connect(row.Frame.Activated, function() window:_listen(window.Listening ~= element and element or nil) end)
+	return self:_register(options, element, "Keybind")
+end
+function Window:_prepare(element)
+	local row, options = element.Row, element.Options
+	local bindable = Keys.Kinds[element.Kind] and not options.Save
+	if bindable then
+		local saved = self.KeyStore[element.Flag]
+		element.KeyMode = saved and saved.mode or options.KeyMode or element.KeyMode or "Toggle"
+		element.Key = Keys.read(element.Kind == "Keybind" and options.Default or options.Keybind)
+		if saved then element.Key = Keys.read(saved.key) end
+		if element.Kind == "Keybind" then element.Value = element.Key or "" end
+		table.insert(self.Bound, element)
+	end
+	if element.Kind == "Switch" and options.Status and element.Value then self:_follow(element) end
+	if element.Row then self:_attach(element) end
+end
+function Window:_attach(element)
+	if not Keys.Kinds[element.Kind] or element.Options.Save then return end
+	self:_showKey(element)
+	self:_connect(element.Row.Frame.InputBegan, function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton2 then self:_listen(element) end
+	end)
+end
+local function readColor(value)
+	if typeof(value) == "Color3" then return value end
+	if type(value) ~= "string" then return nil end
+	if Library.Accents[value] then return Library.Accents[value] end
+	local digits = string.match(value, "^%s*#?(%x%x%x%x%x%x)%s*$")
+	return digits and Color3.fromHex(digits) or nil
+end
+function Section:ColorPicker(options)
+	local window = self.Window
+	local row = self:_row(options, nil, true)
+	local color = readColor(options.Default) or Color3.new(1, 1, 1)
+	local element = Lazy.adopt(options, {Color = color, Value = "#" .. string.upper(color:ToHex())})
+	local swatch = create("Frame", {Name = "Swatch", AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -18, 0.5, 0), Size = UDim2.fromOffset(46, 28), BackgroundColor3 = color}, row.Frame)
+	corner(swatch)
+	window:_bind(create("UIStroke", {Thickness = 2, BorderStrokePosition = Enum.BorderStrokePosition.Inner}, swatch), "Color", "Separator")
+	function element:Set(value, silent)
+		local new = readColor(value)
+		if not new then return end
+		local code = "#" .. string.upper(new:ToHex())
+		local changed = code ~= self.Value
+		self.Color, self.Value = new, code
+		swatch.BackgroundColor3 = new
+		if changed and not silent then fire(options.Callback, new) end
+	end
+	window:_connect(row.Frame.Activated, function() window:_openPicker(element, row.Frame) end)
+	return self:_register(options, element, "ColorPicker")
+end
+function Window:_openPicker(element, anchor)
+	if self.Menu then return self:_closeMenu() end
+	if self.Morphing or self.Minimized or self.ActiveInput then return end
+	local WIDTH, HEIGHT = 252, 260
+	local scale = self:_scale()
+	local corner0, room = self.Root.AbsolutePosition, self.Root.AbsoluteSize / scale
+	local origin, extent = (anchor.AbsolutePosition - corner0) / scale, anchor.AbsoluteSize / scale
+	local middle, right = origin.Y + extent.Y / 2, math.min(origin.X + extent.X - 8, room.X - 12)
+	local fit = math.min(1, (room.Y - 24) / HEIGHT)
+	local top = math.clamp(middle - HEIGHT * fit / 2, 12, math.max(room.Y - HEIGHT * fit - 12, 12))
+	local lean = math.clamp((middle - top) / (HEIGHT * fit), 0, 1)
+	local shield = create("TextButton", {Text = "", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1)}, self.Overlay)
+	local glass = self:_glass({
+		Name = "Menu", ZIndex = 2, AnchorPoint = Vector2.new(1, lean), Position = UDim2.fromOffset(right, top + HEIGHT * fit * lean), Size = UDim2.fromOffset(WIDTH, HEIGHT),
+	}, 26, self.Overlay)
+	glass.Holder.Active = true
+	self:_capture(glass.Backdrop, self.Detail, corner0 + Vector2.new(right - WIDTH * fit, top) * scale, Vector2.new(WIDTH, HEIGHT), 12)
+	local menu = {glass = glass, shield = shield}
+	self.Menu = menu
+	local zoom = create("UIScale", {Scale = 0.01}, glass.Holder)
+	menu.spring = newSpring(0, 0.4, 0.64, function(value) zoom.Scale = math.max(value * fit, 0.01) end)
+	local hue, saturation, bright = element.Color:ToHSV()
+	local function round(parent, radius, props)
+		local frame = create("Frame", props, parent)
+		corner(frame, radius)
+		return frame
+	end
+	local field = round(glass.Content, 14, {Position = UDim2.fromOffset(16, 16), Size = UDim2.fromOffset(220, 142), Active = true})
+	create("UIGradient", {Transparency = NumberSequence.new(0, 1)}, round(field, 14, {Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1)}))
+	create("UIGradient", {Rotation = 90, Transparency = NumberSequence.new(1, 0)}, round(field, 14, {Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(), ZIndex = 2}))
+	local bar = round(glass.Content, nil, {Position = UDim2.fromOffset(16, 172), Size = UDim2.fromOffset(220, 20), BackgroundColor3 = Color3.new(1, 1, 1), Active = true})
+	local rainbow = {}
+	for step = 0, 6 do rainbow[step + 1] = ColorSequenceKeypoint.new(step / 6, Color3.fromHSV(step % 6 / 6, 1, 1)) end
+	create("UIGradient", {Color = ColorSequence.new(rainbow)}, bar)
+	local function knob(parent, size)
+		local frame = round(parent, nil, {AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(size, size), ZIndex = 5})
+		create("UIStroke", {Thickness = 3, Color = Color3.new(1, 1, 1), BorderStrokePosition = Enum.BorderStrokePosition.Inner}, frame)
+		create("UIShadow", {BlurRadius = UDim.new(0, 8), Offset = UDim2.fromOffset(0, 1), Color = Color3.new(), Transparency = 0.6}, frame)
+		local grow = create("UIScale", {}, frame)
+		return frame, newSpring(1, 0.25, 0.5, function(value) grow.Scale = value end)
+	end
+	local dot, dotSpring = knob(field, 24)
+	local pin, pinSpring = knob(bar, 26)
+	local preview = round(glass.Content, 12, {Position = UDim2.fromOffset(16, 206), Size = UDim2.fromOffset(38, 38)})
+	local entry = self:_bind(round(glass.Content, 12, {Position = UDim2.fromOffset(64, 206), Size = UDim2.fromOffset(172, 38)}), "BackgroundColor3", "Fill")
+	local box = self:_bind(create("TextBox", {
+		BackgroundTransparency = 1, Position = UDim2.fromOffset(14, 0), Size = UDim2.new(1, -28, 1, 0), FontFace = font(MEDIUM), TextSize = 15, Text = "", ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Left,
+	}, entry), "TextColor3", "Label")
+	local function paint()
+		local color, pure = Color3.fromHSV(hue, saturation, bright), Color3.fromHSV(hue, 1, 1)
+		field.BackgroundColor3, pin.BackgroundColor3, dot.BackgroundColor3, preview.BackgroundColor3 = pure, pure, color, color
+		dot.Position, pin.Position = UDim2.fromScale(saturation, 1 - bright), UDim2.new(0, 10 + hue * 200, 0.5, 0)
+		if not box:IsFocused() then box.Text = "#" .. string.upper(color:ToHex()) end
+		return color
+	end
+	paint()
+	local function drag(area, spring, choose)
+		local from
+		local function move(position)
+			local place = (Vector2.new(position.X, position.Y) - area.AbsolutePosition) / area.AbsoluteSize
+			choose(math.clamp(place.X, 0, 1), math.clamp(place.Y, 0, 1))
+			element:Set(paint())
+		end
+		self:_drag(area, function(input)
+			from = input.Position
+			spring:To(1.25)
+			move(from)
+		end, function(delta)
+			if not menu.closing then move(from + delta) end
+		end, function()
+			spring:To(1)
+			self:_record(element)
+		end)
+	end
+	drag(field, dotSpring, function(x, y) saturation, bright = x, 1 - y end)
+	drag(bar, pinSpring, function(x) hue = math.clamp((x * 220 - 10) / 200, 0, 0.999) end)
+	box.FocusLost:Connect(function()
+		local color = readColor(box.Text)
+		if color then
+			hue, saturation, bright = color:ToHSV()
+			element:Set(color)
+			self:_record(element)
+		end
+		paint()
+	end)
+	menu.spring:To(1)
+	shield.Activated:Connect(function() self:_closeMenu() end)
+end
+function Window:_buildIsland()
+	local HEIGHT, LINE = 38, 50
+	local scale = 1
+	local WHITE, GREY, BUTTON = function() return Color3.new(1, 1, 1) end, function() return hex("98989F") end, function() return hex("2C2C2E") end
+	local island = {order = {}, clocks = {}, showing = false, open = false}
+	local holder = create("Frame", {Name = "Island", AnchorPoint = Vector2.new(0.5, 0), Size = UDim2.fromOffset(120, HEIGHT), Visible = false, Active = true, ZIndex = 450, BackgroundColor3 = hex("050506")}, self.Gui)
+	local rounding = corner(holder, HEIGHT / 2)
+	create("UIShadow", {BlurRadius = UDim.new(0, 22), Offset = UDim2.fromOffset(0, 6), Color = Color3.new(), Transparency = 0.65}, holder)
+	create("UIStroke", {Thickness = 1, Color = hex("2A2A2D"), BorderStrokePosition = Enum.BorderStrokePosition.Inner}, holder)
+	local zoom = create("UIScale", {Scale = scale}, holder)
+	local function layer() return create("CanvasGroup", {BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), GroupTransparency = 1, Visible = false}, holder) end
+	local compact, list = layer(), layer()
+	local shown, wide, tall, opened
+	local center, free = 0, nil
+	local function measure()
+		local viewport = workspace.CurrentCamera.ViewportSize
+		scale = math.clamp(math.min(viewport.X / 1100, viewport.Y / 620), 0.72, 1.1)
+		center = viewport.X / 2
+		local ok, bar = pcall(function() return GuiService.TopbarInset end)
+		free = ok and bar.Width > 100 and bar or Rect.new(0, 0, viewport.X, 58)
+	end
+	measure()
+	local function draw()
+		local amount = shown.value
+		local width, height = math.max(wide.value, 20), math.max(tall.value, 20)
+		holder.Size, rounding.CornerRadius = UDim2.fromOffset(width, height), UDim.new(0, math.min(height / 2, 26))
+		zoom.Scale = scale * math.max(lerp(0.4, 1, amount), 0.01)
+		local half = wide.target * scale / 2 + 6
+		local x = free.Width > half * 2 and math.clamp(center, free.Min.X + half, free.Max.X - half) or center
+		holder.Position = self:_onScreen(x, 6 * scale - (1 - amount) * 70)
+		holder.Visible = amount > 0.02
+		local open = math.clamp(opened.value, 0, 1)
+		compact.GroupTransparency, list.GroupTransparency = math.clamp(open * 2.5, 0, 1), 1 - math.clamp(open * 2 - 1, 0, 1)
+		compact.Visible, list.Visible = open < 0.5, open >= 0.5
+	end
+	shown, opened = newSpring(0, 0.42, 0.7, draw), newSpring(0, 0.4, 0.8, draw)
+	wide, tall = newSpring(120, 0.42, 0.66, draw, 0.05), newSpring(HEIGHT, 0.42, 0.66, draw, 0.05)
+	self:_connect(workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"), function()
+		measure()
+		draw()
+	end)
+	local function detailOf(item)
+		if item.Text then return self:Translate(item.Text) end
+		local passed = math.floor(os.clock() - item.started)
+		if passed >= 3600 then return string.format("%d:%02d:%02d", passed // 3600, passed // 60 % 60, passed % 60) end
+		return string.format("%d:%02d", passed // 60, passed % 60)
+	end
+	local function buildCompact(item)
+		local title, detail = self:Translate(item.Title), detailOf(item)
+		local titleWidth = math.min(textWidth(title, 14, SEMIBOLD), 190) + 2
+		local detailWidth = textWidth(item.Text and detail or (string.gsub(detail, "%d", "0")), 13) + 4
+		compact:ClearAllChildren()
+		table.clear(island.clocks)
+		self:_tile(item.Icon or "circle", item.Color or self.Theme.Accent, 26, {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 8, 0.5, 0)}, compact)
+		self:_text({Text = title, FontFace = font(SEMIBOLD), TextSize = 14, Position = UDim2.fromOffset(42, 0), Size = UDim2.new(0, titleWidth, 1, 0)}, WHITE, compact)
+		local label = self:_text({Text = detail, TextSize = 13, Position = UDim2.fromOffset(50 + titleWidth, 0), Size = UDim2.new(0, detailWidth, 1, 0)}, GREY, compact)
+		if not item.Text then table.insert(island.clocks, {label, item}) end
+		local width = 64 + titleWidth + detailWidth
+		if item.flash or #island.order < 2 then return width end
+		local badge = self:_bind(create("Frame", {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, width - 6, 0.5, 0), Size = UDim2.fromOffset(28, 20)}, compact), "BackgroundColor3", BUTTON)
+		corner(badge)
+		self:_text({Text = "+" .. #island.order - 1, FontFace = font(SEMIBOLD), TextSize = 12, TextXAlignment = Enum.TextXAlignment.Center, Size = UDim2.fromScale(1, 1)}, WHITE, badge)
+		return width + 32
+	end
+	local function buildList()
+		list:ClearAllChildren()
+		table.clear(island.clocks)
+		local count = math.min(#island.order, 5)
+		for index = 1, count do
+			local item = island.order[#island.order - index + 1]
+			local row = create("Frame", {BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 6 + (index - 1) * LINE), Size = UDim2.new(1, 0, 0, LINE)}, list)
+			self:_tile(item.Icon or "circle", item.Color or self.Theme.Accent, 32, {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 14, 0.5, 0)}, row)
+			self:_text({Text = item.Title, FontFace = font(SEMIBOLD), TextSize = 14, Position = UDim2.fromOffset(58, 7), Size = UDim2.new(1, -112, 0, 18)}, WHITE, row)
+			local label = self:_text({Text = detailOf(item), TextSize = 12, Position = UDim2.fromOffset(58, 25), Size = UDim2.new(1, -112, 0, 16)}, GREY, row)
+			if not item.Text then table.insert(island.clocks, {label, item}) end
+			if item.Stop then
+				local stop = self:_bind(create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, -30, 0.5, 0), Size = UDim2.fromOffset(32, 32)}, row), "BackgroundColor3", BUTTON)
+				corner(stop)
+				self:_icon("x", 15, WHITE, {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5)}, stop)
+				self:_pressable(stop, 0.12, function() fire(item.Stop) end)
+			end
+		end
+		return 300, count * LINE + 12
+	end
+	function island.refresh()
+		local item = island.flash or island.order[#island.order]
+		local visible = item ~= nil and not self.IslandOff and not self.Destroyed
+		if #island.order == 0 or not visible then island.open = false end
+		local version = {}
+		island.version = version
+		if visible then
+			task.spawn(function()
+				local width, height
+				if island.open then width, height = buildList() else width, height = buildCompact(item), HEIGHT end
+				if island.version ~= version or self.Destroyed then return end
+				if not island.showing then
+					wide:Snap(width)
+					tall:Snap(height)
+				end
+				island.showing = true
+				wide:To(width)
+				tall:To(height)
+				shown:To(1, 0.42, 0.7)
+				opened:To(island.open and 1 or 0)
+			end)
+		elseif island.showing then
+			island.showing = false
+			shown:To(0, 0.32, 1)
+			opened:To(0)
+		end
+		if island.ticking or #island.order == 0 then return end
+		island.ticking = true
+		task.spawn(function()
+			while #island.order > 0 and not self.Destroyed do
+				if island.showing then
+					for _, clock in ipairs(island.clocks) do clock[1].Text = detailOf(clock[2]) end
+				end
+				task.wait(1)
+			end
+			island.ticking = false
+		end)
+	end
+	function island.set(id, item)
+		local index
+		for spot, current in ipairs(island.order) do if current.id == id then index = spot end end
+		if item then
+			item.id, item.started = id, index and island.order[index].started or os.clock()
+			island.order[index or #island.order + 1] = item
+		elseif index then
+			table.remove(island.order, index)
+		else
+			return
+		end
+		island.refresh()
+	end
+	function island.say(item)
+		item.flash = true
+		island.flash = item
+		if not island.open then island.refresh() end
+		task.delay(1.8, function()
+			if island.flash ~= item then return end
+			island.flash = nil
+			if not island.open then island.refresh() end
+		end)
+	end
+	local moved = 0
+	self:_drag(holder, function()
+		moved = 0
+		shown:To(1.06, 0.25, 0.6)
+	end, function(delta) moved = math.max(moved, delta.Magnitude) end, function()
+		shown:To(island.showing and 1 or 0, 0.4, 0.5)
+		if moved < 14 and #island.order > 0 then
+			island.open = not island.open
+			island.refresh()
+		end
+	end)
+	self.Island = island
+	return island
+end
+function Window:SetStatus(id, options)
+	if self.Destroyed or not self.Island and not options then return end
+	regainRights()
+	local island = self.Island or self:_buildIsland()
+	island.set(id, options and table.clone(options) or nil)
+end
+function Window:_flash(item)
+	if self.Destroyed or self.IslandOff then return end
+	regainRights()
+	local island = self.Island or self:_buildIsland()
+	island.say(item)
+end
+function Window:_follow(element)
+	local options, tab = element.Options, element.Section.Tab
+	if element.Value == element.Followed then return end
+	element.Followed = element.Value
+	if not element.Value then return self:SetStatus(element, nil) end
+	self:SetStatus(element, {
+		Title = type(options.Status) == "string" and options.Status or options.Title, Icon = options.Icon or tab.Icon, Color = options.Color or tab.Color,
+		Stop = function()
+			element:Set(false)
+			self:_record(element)
+		end,
+	})
+end
+local Share = {Start = "PROTON1-"}
+function Share.encode(text)
+	local letters, pieces = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", {}
+	for index = 1, #text, 3 do
+		local a, b, c = string.byte(text, index, index + 2)
+		local number = a * 65536 + (b or 0) * 256 + (c or 0)
+		for place = 3, 0, -1 do
+			local digit = number // 64 ^ place % 64 + 1
+			table.insert(pieces, (place == 1 and not b or place == 0 and not c) and "=" or string.sub(letters, digit, digit))
+		end
+	end
+	return table.concat(pieces)
+end
+function Share.same(a, b)
+	if type(a) ~= "table" or type(b) ~= "table" then return a == b end
+	if #a ~= #b then return false end
+	for index, value in ipairs(a) do if b[index] ~= value then return false end end
+	return true
+end
+function Share.fits(element, value)
+	local kind = element.Kind
+	if kind == "Switch" then return type(value) == "boolean" end
+	if kind == "Slider" then return type(value) == "number" and value == value end
+	if kind == "Textbox" then return type(value) == "string" and #value <= 200 end
+	if kind == "ColorPicker" then return readColor(value) ~= nil end
+	if kind ~= "Dropdown" then return false end
+	if not element.Multi then return table.find(element.Values, value) ~= nil end
+	if type(value) ~= "table" then return false end
+	for _, entry in ipairs(value) do if not table.find(element.Values, entry) then return false end end
+	return true
+end
+function Window:ExportCode()
+	local values, count = {}, 0
+	for flag, element in pairs(self.Flags) do
+		if element.Value ~= nil and not element.Save and element.Kind ~= "Button" and element.Kind ~= "Keybind" and not Share.same(element.Value, element.Default) then
+			values[flag] = element.Value
+			count += 1
+		end
+	end
+	return Share.Start .. Share.encode(HttpService:JSONEncode({script = self.Folder, values = values})), count
+end
+function Window:ImportCode(code)
+	local ok, data = pcall(function()
+		code = string.gsub(code, "%s", "")
+		assert(#code < 60000 and string.sub(code, 1, #Share.Start) == Share.Start)
+		return HttpService:JSONDecode(Glass.decode(string.sub(code, #Share.Start + 1)))
+	end)
+	if not ok or type(data) ~= "table" or type(data.values) ~= "table" then
+		self:Notify({Type = "Error", Title = "That code does not work", Text = "Copy the whole code and try again."})
+		return false
+	end
+	if data.script ~= self.Folder then
+		self:Notify({Type = "Error", Title = "Wrong script", Text = "This code was made for another script."})
+		return false
+	end
+	local values, count, starts = {}, 0, {}
+	for flag, value in pairs(data.values) do
+		local element = self.Flags[flag]
+		if element and not element.Save and Share.fits(element, value) then
+			values[flag] = value
+			count += 1
+			if element.Kind == "Switch" and value and not element.Value then table.insert(starts, element.Options.Title or flag) end
+		end
+	end
+	if count == 0 then
+		self:Notify({Type = "Warning", Title = "Nothing to load", Text = "None of these settings exist here."})
+		return false
+	end
+	table.sort(starts)
+	self:Notify({
+		Title = "Load this setup?", Icon = "download", Duration = 0,
+		Text = "Settings: " .. count .. (#starts > 0 and "\nTurns on: " .. table.concat(starts, ", ") or ""),
+		Buttons = {{Title = "Cancel"}, {Title = "Load", Callback = function()
+			self:_apply(values, function(element) return not element.Save end)
+			self:Notify({Type = "Success", Title = "Setup loaded"})
+		end}},
+	})
+	return true
+end
+function Window:_foldable(section, folded)
+	local card, heading = section.Card, section.Heading
+	local layout = card:FindFirstChildOfClass("UIListLayout")
+	local chevron = self:_icon("chevron-down", 16, "Tertiary", {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -20, 0.5, 0)}, heading)
+	local hit = create("TextButton", {Text = "", BackgroundTransparency = 1, Position = UDim2.fromOffset(-20, -6), Size = UDim2.new(1, 20, 1, 12), ZIndex = 5}, heading)
+	local key, saved = section.Tab.Flag .. "/" .. (section.Title or ""), self:GetStart().folded
+	if type(saved) == "table" and saved[key] ~= nil then folded = saved[key] end
+	local searching, spring = false, nil
+	spring = newSpring(folded and 0 or 1, 0.38, 0.82, function(value)
+		chevron.Rotation = -90 * (1 - value)
+		local full = searching or spring.target == 1 and math.abs(value - 1) < 0.004
+		card.AutomaticSize, card.ClipsDescendants = full and Enum.AutomaticSize.Y or Enum.AutomaticSize.None, not full
+		card.Size = full and UDim2.fromScale(1, 0) or UDim2.new(1, 0, 0, layout.AbsoluteContentSize.Y / math.max(self:_scale(), 0.01) * math.max(value, 0))
+		card.Visible = full or value > 0.01
+		if section.Note then section.Note.Visible = full or value > 0.5 end
+	end)
+	spring.update(spring.value)
+	function section._fold(isSearching)
+		searching = isSearching
+		spring.update(spring.value)
+	end
+	function section:SetFolded(value)
+		folded = value == true
+		spring:To(folded and 0 or 1)
+		local states = self.Window:GetStart().folded
+		states = type(states) == "table" and states or {}
+		states[key] = folded
+		self.Window:SetStart("folded", states)
+	end
+	self:_connect(hit.Activated, function() if not searching then section:SetFolded(not folded) end end)
+end
+function Lazy.adopt(options, fields)
+	local element = options.Element
+	if not element then return fields end
+	for key, value in pairs(fields) do element[key] = value end
+	return element
+end
+function Lazy.wrap(window, element, options)
+	if not element.Set or options.Save then return end
+	local set = element.Set
+	function element:Set(...)
+		set(self, ...)
+		window:_changed(self)
+	end
+end
+function Lazy.clean(kind, options, value)
+	if kind == "Switch" then return value == true end
+	if kind == "Textbox" then return tostring(value or "") end
+	if kind == "ColorPicker" then
+		local color = readColor(value)
+		return color and "#" .. string.upper(color:ToHex())
+	end
+	if kind ~= "Slider" then return value end
+	local low, high = options.Min or 0, options.Max or 100
+	value = math.clamp(tonumber(value) or low, low, high)
+	local from, step, fine = low, options.Step or 1, options.Fine
+	if fine and value >= fine.Min and value <= fine.Max then from, step = fine.Min, fine.Step or 1 end
+	return math.clamp(tonumber(string.format("%.4f", from + math.floor((value - from) / step + 0.5) * step)), low, high)
+end
+function Lazy.new(section, kind, options)
+	local window = section.Window
+	local element = {Stub = true, Calls = {}}
+	local function later(name)
+		element[name] = function(self, ...) self.Calls[name] = table.pack(...) end
+	end
+	if kind == "Label" or kind == "Paragraph" then
+		for _, name in ipairs(kind == "Label" and {"SetTitle", "SetValue", "SetVisible"} or {"Set"}) do later(name) end
+		return element
+	end
+	if kind == "Button" then
+		later("SetTitle")
+		function element:Press(silent)
+			if not silent then window:_record(self) end
+			if options.Link then window:_copyLink(options) end
+			fire(options.Callback)
+		end
+		return section:_register(options, element, kind)
+	end
+	if kind == "Keybind" then
+		element.Value, element.KeyMode = Keys.read(options.Default) or "", options.Mode or "Press"
+		function element:Set(value) window:SetKeybind(self, value, self.KeyMode) end
+		return section:_register(options, element, kind)
+	end
+	if kind == "Dropdown" then
+		element.Values, element.Multi, element.Value = options.Values or {}, options.Multi == true, options.Default
+		if element.Multi and element.Value == nil then element.Value = {} end
+		function element:Refresh(values) self.Values = values end
+		function element:_choose(value)
+			self:Set(value)
+			window:_record(self)
+		end
+	else
+		local default = options.Default
+		if kind == "ColorPicker" and not readColor(default) then default = Color3.new(1, 1, 1) end
+		element.Value = Lazy.clean(kind, options, default)
+		if kind == "ColorPicker" then element.Color = readColor(element.Value) end
+	end
+	function element:Set(value, silent)
+		if self.Multi then value = type(value) == "table" and table.clone(value) or {value} end
+		value = Lazy.clean(kind, options, value)
+		if kind == "ColorPicker" then
+			if not value then return end
+			self.Color = readColor(value)
+		end
+		local changed = self.Multi or value ~= self.Value
+		self.Value = value
+		if changed and not silent then fire(options.Callback, kind == "ColorPicker" and self.Color or self.Multi and table.clone(value) or value) end
+	end
+	return section:_register(options, element, kind)
+end
+for _, kind in ipairs({"Switch", "Slider", "Textbox", "Dropdown", "ColorPicker", "Button", "Keybind", "Label", "Paragraph"}) do
+	local build = Section[kind]
+	Section[kind] = function(self, options)
+		if type(options) == "string" then options = {Title = options} end
+		if self.Tab.Built then return build(self, options) end
+		local element = Lazy.new(self, kind, options)
+		self.Pending = self.Pending or {}
+		table.insert(self.Pending, {element = element, options = options, build = build})
+		return element
+	end
+end
+function Window:_buildNext(tab)
+	for _, section in ipairs(tab.Sections) do
+		local item = section.Pending and table.remove(section.Pending, 1)
+		if item then
+			local element, options = item.element, table.clone(item.options)
+			element.Stub, options.Element = "building", element
+			if element.Kind == "ColorPicker" then options.Default = element.Color elseif element.Value ~= nil or element.Kind == "Dropdown" then options.Default = element.Value end
+			if element.Values then options.Values = element.Values end
+			regainRights()
+			Lazy.building = true
+			local ok, message = pcall(item.build, section, options)
+			Lazy.building = false
+			if not ok then warn("[SilenceUI] could not build a control: " .. tostring(message)) end
+			element.Stub = nil
+			for name, values in pairs(element.Calls) do element[name](element, table.unpack(values, 1, values.n)) end
+			element.Calls = nil
+			return true
+		end
+	end
+	return false
+end
+function Window:_build(tab)
+	if tab.Built or tab.Building then return end
+	tab.Building = true
+	local started = os.clock()
+	while not self.Destroyed and self:_buildNext(tab) do
+		if os.clock() - started > 0.006 and coroutine.isyieldable() then
+			task.wait()
+			started = os.clock()
+		end
+	end
+	tab.Built, tab.Building = true, nil
+	if tab.Ready and not self.Destroyed then tab.Ready() end
+end
+function Window:_unseen(tab) return self.Minimized or self.Selected ~= tab and not self.Searching end
 local CLEAN_SECONDS = 60
 function Library:Clean()
 	iconPack = nil
@@ -3643,6 +4845,7 @@ function Library:_startCleaner()
 end
 function Window:Destroy()
 	if self.Destroyed then return end
+	if self.SavePending then self:_writeAutoSave() end
 	self.Destroyed = true
 	self:StopMacro()
 	self.Recording = nil

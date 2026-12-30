@@ -899,7 +899,8 @@ function Window:_thumb(parent, describe, switch)
 		Name = "Thumb", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(THUMB_W, THUMB_H), ZIndex = 5,
 	}, parent)
 	corner(holder)
-	create("UIShadow", {Name = "ThumbShadow", BlurRadius = UDim.new(0, 8), Offset = UDim2.fromOffset(0, switch and 0 or 1), Color = Color3.new(), Transparency = 0.82}, holder)
+	local shadow = create("UIShadow", {Name = "ThumbShadow", BlurRadius = UDim.new(0, 8), Offset = UDim2.fromOffset(0, switch and 0 or 1), Color = Color3.new(), Transparency = 0.82}, holder)
+	self:_bind(shadow, "Enabled", function(theme) return not (theme.Dark and self:_isSolid()) end)
 	local solid = create("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1), ZIndex = 10}, holder)
 	corner(solid)
 	local strokes, lens = nil, nil
@@ -1203,8 +1204,11 @@ function Library:CreateWindow(options)
 	window.Open:To(1)
 	window:_connect(workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"), function() window:_refit() end)
 	task.spawn(function() pcall(function() ContentProvider:PreloadAsync(gui:GetDescendants()) end) end)
+	local checked = 0
 	window:_connect(UserInputService.InputChanged, function(input)
-		if input.UserInputType == Enum.UserInputType.MouseMovement and updatePixelRatio() then window:_alignThumbs() end
+		if input.UserInputType ~= Enum.UserInputType.MouseMovement or os.clock() - checked < 0.5 then return end
+		checked = os.clock()
+		if updatePixelRatio() then window:_alignThumbs() end
 	end)
 	if options.ToggleKey ~= false then
 		local toggleKey = options.ToggleKey or Enum.KeyCode.RightShift
@@ -1795,7 +1799,15 @@ function Window:_buildSidebar(options)
 	self:_bind(box, "TextColor3", "Label")
 	self:_bind(box, "PlaceholderColor3", "Secondary")
 	self:_say(box, "PlaceholderText", "Search")
-	self:_connect(box:GetPropertyChangedSignal("Text"), function() self:_filter(box.Text) end)
+	local typed = 0
+	self:_connect(box:GetPropertyChangedSignal("Text"), function()
+		typed += 1
+		local current = typed
+		if box.Text == "" then return self:_filter("") end
+		task.delay(0.12, function()
+			if typed == current and not self.Destroyed then self:_filter(box.Text) end
+		end)
+	end)
 	self.SearchBox = box
 	local clear = create("ImageButton", {
 		BackgroundTransparency = 1, Image = Library:GetIcon("circle-x"), Visible = false, Size = UDim2.fromOffset(17, 17),
@@ -2268,14 +2280,11 @@ function Section:_row(options, height, interactive)
 		}, "Label", frame)
 		if tall then
 			frame.AutomaticSize = Enum.AutomaticSize.Y
-			local room = create("Frame", {
-				BackgroundTransparency = 1, AutomaticSize = Enum.AutomaticSize.Y, Position = UDim2.fromOffset(left, 27), Size = UDim2.new(1, -left - 90, 0, 0),
-			}, frame)
-			create("UIPadding", {PaddingBottom = UDim.new(0, 9)}, room)
-			window:_text({
+			local description = window:_text({
 				Text = options.Description, TextSize = 12, TextWrapped = true, TextTruncate = Enum.TextTruncate.None,
-				AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 16),
-			}, "Secondary", room)
+				AutomaticSize = Enum.AutomaticSize.Y, Position = UDim2.fromOffset(left, 27), Size = UDim2.new(1, -left - 90, 0, 25), TextYAlignment = Enum.TextYAlignment.Top,
+			}, "Secondary", frame)
+			create("UIPadding", {PaddingBottom = UDim.new(0, 9)}, description)
 		end
 	end
 	if interactive then

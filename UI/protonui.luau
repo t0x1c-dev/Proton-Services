@@ -8,7 +8,7 @@ local GuiService = service("GuiService")
 local TextService = service("TextService")
 local ContentProvider = service("ContentProvider")
 local LocalizationService = service("LocalizationService")
-local Library = {Version = "2.2.0", Windows = {}, Icons = {}, Themes = {}}
+local Library = {Version = "2.5.0", Windows = {}, Icons = {}, Themes = {}}
 local setRights = setthreadidentity or setidentity or setthreadcontext
 local known, RIGHTS = pcall(getthreadidentity or getidentity or getthreadcontext)
 local canRegain = known and type(RIGHTS) == "number" and RIGHTS >= 3 and pcall(setRights, RIGHTS)
@@ -119,6 +119,7 @@ local function updatePixelRatio()
 end
 updatePixelRatio()
 local springs = {}
+local pendingLenses = {}
 local stepper
 local slowFrames = {count = 0, time = 0}
 local active = {}
@@ -160,6 +161,11 @@ local function stepSprings(dt)
 			spring.done = nil
 			done()
 		end
+	end
+	for thumb in pairs(pendingLenses) do
+		pendingLenses[thumb] = nil
+		local ok, message = pcall(thumb.refract)
+		if not ok then warn("[SilenceUI] lens error: " .. tostring(message)) end
 	end
 	if next(springs) == nil and stepper then
 		stepper:Disconnect()
@@ -836,70 +842,42 @@ function Window:_tile(name, color, size, props, parent)
 	tile.Parent = parent
 	return tile
 end
-local function edgeStroke(window, shape, side, reachShare, bright, faint)
-	local stroke = create("UIStroke", {Thickness = 1.2, BorderStrokePosition = Enum.BorderStrokePosition.Inner}, shape)
-	window:_bind(stroke, "Color", function(theme) return window.Tinted and not window.Flat and theme.Rim:Lerp(theme.Accent, 0.35) or theme.Rim end)
+local COLORED = {Search = true, SidebarButton = true, HeaderButton = true}
+local function edgeStroke(window, glass, shape, color, position, spec)
+	local stroke = create("UIStroke", {Thickness = 0.6, Color = color, BorderStrokePosition = position}, shape)
 	window:_bind(stroke, "Enabled", function() return not window.Flat end)
-	local gradient = create("UIGradient", {}, stroke)
-	local reach = 1
-	local function paint(theme)
-		local mode = theme.Dark and 1 or 2
-		local keys = {}
-		for step = 0, 10 do
-			local position = step / 10
-			keys[step + 1] = NumberSequenceKeypoint.new(position, lerp(faint[mode], bright[mode], cornerLight(position / reach)))
-		end
-		return NumberSequence.new(keys)
-	end
-	local function aim()
-		local size = shape.AbsoluteSize
-		if size.X < 1 or size.Y < 1 then return end
-		local angle = math.clamp(math.atan2(size.X, size.Y), math.rad(18), math.rad(72))
-		local x, y = math.cos(angle), math.sin(angle)
-		local length = math.min(size.X / x, size.Y / y)
-		local scale = window.Zoom and window.Zoom.Scale or 1
-		local rounding = shape:FindFirstChildOfClass("UICorner").CornerRadius
-		local half = math.min(size.X, size.Y) / 2
-		local radius = math.min(rounding.Scale * half * 2 + rounding.Offset * scale, half)
-		local span = (size.X - radius * 2) * x + (size.Y - radius * 2) * y + radius * 2
-		local shift = (length - span) / 2 * side
-		gradient.Rotation = math.deg(angle) + (side < 0 and 180 or 0)
-		gradient.Offset = Vector2.new(shift * x / size.X, shift * y / size.Y)
-		local share = lerp(0.3, 0.65, math.clamp((size.X / size.Y - 1) / 2, 0, 1))
-		local wanted = math.min(span * share, 90 * scale, length) * reachShare / length
-		if math.abs(wanted - reach) > 0.01 then
-			reach = wanted
-			gradient.Transparency = paint(window.Theme)
-		end
-	end
-	aim()
-	window:_bind(gradient, "Transparency", paint)
-	shape:GetPropertyChangedSignal("AbsoluteSize"):Connect(aim)
+	window:_bind(create("UIGradient", {Rotation = 90}, stroke), "Transparency", function(theme)
+		local colored = glass and glass.color(theme)
+		local ends, middle = table.unpack(colored and spec.colored or theme.Dark and spec.dark or spec.light)
+		stroke.Thickness = colored and 1 or 0.6
+		local key = NumberSequenceKeypoint.new
+		return NumberSequence.new({key(0, ends), key(0.3, middle), key(0.7, middle), key(1, ends)})
+	end)
 	return stroke
 end
-function Window:_edge(shape)
+function Window:_edge(shape, even, glass)
+	local place = Enum.BorderStrokePosition
 	return {
-		edgeStroke(self, shape, 1, 1, {0.62, 0}, {0.92, 0.7}),
-		edgeStroke(self, shape, -1, 0.7, {0.76, 0.3}, {1, 1}),
+		edgeStroke(self, glass, shape, Color3.new(1, 1, 1), place.Inner, {colored = {0.55, 0.8}, dark = {0.8, even and 0.86 or 0.97}, light = {0, even and 0.4 or 0.9}}),
+		edgeStroke(self, glass, shape, Color3.new(), place.Outer, {colored = {0.8, 0.65}, dark = {even and 0.5 or 1, 0.5}, light = {0.89, even and 0.89 or 0.7}}),
 	}
 end
 function Window:_glassColor(theme, floats)
 	local color = theme.Glass
-	if self.Flat then color = floats and theme.Card or theme.Window:Lerp(theme.Fill, 0.7) end
-	if not self.Tinted then return color end
-	return color:Lerp(theme.Accent, self.Flat and (theme.Dark and 0.22 or 0.14) or (theme.Dark and 0.5 or 0.38))
+	if self.Flat then color = (floats or not theme.Dark) and theme.Card or theme.Window:Lerp(theme.Fill, 0.7) end
+	return self.Tinted and color:Lerp(theme.Accent, theme.Dark and 0.22 or 0.14) or color
 end
 function Window:_lensColor()
 	return self.Tinted and self.Theme.Card:Lerp(self.Theme.Accent, 0.22) or self.Theme.Card
 end
 function Window:_isSolid() return self.Reduced or self.Flat end
-function Window:_glass(props, radius, parent, flat)
+function Window:_glass(props, radius, parent, flat, plain)
 	local glass = {}
 	local holder = create("Frame", {BackgroundTransparency = 1})
 	for key, value in pairs(props) do holder[key] = value end
 	corner(holder, radius)
 	glass.Shadow = create("UIShadow", {
-		BlurRadius = UDim.new(0, 24), Offset = UDim2.fromOffset(0, 7), Color = Color3.new(), Transparency = 0.86,
+		BlurRadius = UDim.new(0, 24), Offset = UDim2.fromOffset(0, 7), Color = Color3.new(), Transparency = 0.9,
 	}, holder)
 	local group = create(flat and "Frame" or "CanvasGroup", {Size = UDim2.fromScale(1, 1)}, holder)
 	self:_bind(group, "BackgroundColor3", "Window")
@@ -907,19 +885,44 @@ function Window:_glass(props, radius, parent, flat)
 	glass.Backdrop = create("Frame", {Name = "Backdrop", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1)}, group)
 	local tint = create("Frame", {Name = "Tint", Size = UDim2.fromScale(1, 1), ZIndex = 2}, group)
 	local floats = props.Name == "Menu"
-	self:_bind(tint, "BackgroundColor3", function(theme) return self:_glassColor(theme, floats) end)
+	local sheen = not floats and not plain
+	function glass.color(theme) return self.Tinted and COLORED[props.Name] and theme.Accent or nil end
+	function glass.clear() return self:_isSolid() and 0 or 0.12 end
+	function glass.tone(theme, gain)
+		local color, clear = glass.color(theme), glass.clear()
+		local function channel(value, behind) return math.clamp((math.min(value * gain, 1) - behind * clear) / (1 - clear), 0, 1) end
+		return Color3.new(channel(color.R, theme.Window.R), channel(color.G, theme.Window.G), channel(color.B, theme.Window.B))
+	end
+	self:_bind(tint, "BackgroundColor3", function(theme)
+		if glass.color(theme) then return glass.tone(theme, 1) end
+		local color = self:_glassColor(theme, floats)
+		return sheen and theme.Dark and not self.Flat and color:Lerp(Color3.new(1, 1, 1), 0.06) or color
+	end)
+	if sheen then
+		local gradient = create("UIGradient", {Rotation = 90}, tint)
+		self:_bind(gradient, "Enabled", function() return not self.Flat end)
+		self:_bind(gradient, "Color", function(theme)
+			local function key(position, value) return ColorSequenceKeypoint.new(position, Color3.new(value, value, value)) end
+			if glass.color(theme) then return ColorSequence.new({key(0, 1), key(1, 0.96)}) end
+			if theme.Dark then return ColorSequence.new({key(0, 1), key(0.13, 0.82), key(0.88, 0.82), key(1, 1)}) end
+			return ColorSequence.new({key(0, 1), key(0.2, 0.975), key(0.5, 0.99), key(1, 1)})
+		end)
+	end
 	if flat then corner(tint, radius) end
-	self:_bind(tint, "BackgroundTransparency", function() return self:_isSolid() and 0 or self.Tinted and 0.4 or 1 - Library.GlassOpacity end)
-	local wash = create("UIGradient", {Rotation = 60, Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 0), NumberSequenceKeypoint.new(0.5, 0.45), NumberSequenceKeypoint.new(1, 0.1)})}, tint)
-	self:_bind(wash, "Enabled", function() return self.Tinted and not self:_isSolid() end)
+	self:_bind(tint, "BackgroundTransparency", function(theme)
+		if glass.color(theme) then return glass.clear() end
+		return self:_isSolid() and 0 or 1 - Library.GlassOpacity
+	end)
 	local clip = create("Frame", {Name = "Clip", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ClipsDescendants = true, ZIndex = 5}, holder)
 	glass.Content = create("Frame", {Name = "Content", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1)}, clip)
 	local rim = create("Frame", {Name = "Rim", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 4}, holder)
 	corner(rim, radius)
-	glass.Strokes = self:_edge(rim)
+	glass.Strokes = self:_edge(rim, floats, glass)
 	glass.Shadow.Enabled = floats or not self:_isSolid()
-	glass.Holder, glass.Group, glass.Tint = holder, group, tint
+	glass.Holder, glass.Group, glass.Tint, glass.Rim = holder, group, tint, rim
 	holder.Parent = parent
+	self.Glasses = self.Glasses or setmetatable({}, {__mode = "k"})
+	self.Glasses[holder] = glass
 	return glass
 end
 local IMAGE_COPIES, IMAGE_ALPHA, GOLDEN_ANGLE = 16, 0.17, 2.39996
@@ -1508,7 +1511,486 @@ end
 function Window:_showHomeBar()
 	self.HomeBar.Visible = self.Restore == nil and self:_isMobile()
 end
+local PRESS = {
+	Growth = 16, MaxGrowth = 0.36, Reach = 280, Shift = 0.24, Stretch = 0.165, Sideways = 1.6,
+	Down = {0.2, 0.7}, Pull = {0.12, 1}, Release = {0.38, 0.375},
+}
+local Elastic = {Assets = "https://raw.githubusercontent.com/silencedevs/SilenceScripts/26805a577c59a8775218998223b38b08583f7ff2/libraries/silenceui/assets/"}
+local glassFiles = {}
+local function glassImage(file, props, parent)
+	local image = create("ImageLabel", props, parent)
+	image.BackgroundTransparency = 1
+	local known = glassFiles[file]
+	if not known then
+		known = {waiting = {}}
+		glassFiles[file] = known
+		task.spawn(function()
+			local ok, asset = pcall(cachedImage, Elastic.Assets .. file, "su-" .. file)
+			known.asset = ok and asset or ""
+			for _, waiting in ipairs(known.waiting) do waiting.Image = known.asset end
+			known.waiting = {}
+		end)
+	end
+	if known.asset then image.Image = known.asset else table.insert(known.waiting, image) end
+	return image
+end
+local function follow(input, moved, ended)
+	local mouse = input.UserInputType == Enum.UserInputType.MouseButton1
+	local moving, ending
+	moving = UserInputService.InputChanged:Connect(function(changed)
+		if changed == input or (mouse and changed.UserInputType == Enum.UserInputType.MouseMovement) then moved(changed) end
+	end)
+	ending = UserInputService.InputEnded:Connect(function(released)
+		if released ~= input and not (mouse and released.UserInputType == input.UserInputType) then return end
+		moving:Disconnect()
+		ending:Disconnect()
+		ended()
+	end)
+	return {moving, ending}
+end
+local function newOval(glass, body)
+	local fill = glassImage("glass-round.png", {Name = "Lens", Size = UDim2.fromScale(1, 1), Visible = false}, body)
+	local images = {fill}
+	local sheen = glass.Tint:FindFirstChildOfClass("UIGradient")
+	if sheen then sheen:Clone().Parent = fill end
+	for index, stroke in ipairs(glass.Strokes) do
+		local grow = index == 1 and 0 or 1.2
+		local ring = glassImage("glass-ring.png", {
+			Name = "Lens", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.new(1, grow, 1, grow), ZIndex = 4, Visible = false,
+		}, body)
+		stroke:FindFirstChildOfClass("UIGradient"):Clone().Parent = ring
+		table.insert(images, ring)
+	end
+	local oval = {shown = false, ready = false, fill = fill}
+	task.spawn(function()
+		local function loading()
+			for _, file in ipairs({"glass-round.png", "glass-ring.png"}) do
+				if not glassFiles[file].asset then return true end
+			end
+		end
+		while loading() do task.wait() end
+		for _, image in ipairs(images) do
+			if image.Image == "" then return end
+		end
+		pcall(function() service("ContentProvider"):PreloadAsync(images) end)
+		oval.ready = true
+	end)
+	function oval.show(shown)
+		shown = shown and oval.ready
+		if shown then
+			local tint = glass.Tint
+			fill.ImageColor3 = glass.Group.BackgroundColor3:Lerp(tint.BackgroundColor3, 1 - tint.BackgroundTransparency)
+			for index, stroke in ipairs(glass.Strokes) do
+				images[index + 1].ImageColor3 = stroke.Color
+				images[index + 1].UIGradient.Transparency = stroke:FindFirstChildOfClass("UIGradient").Transparency
+			end
+			local gradient = fill:FindFirstChildOfClass("UIGradient")
+			if gradient then gradient.Color = sheen.Color end
+		end
+		if shown == oval.shown then return end
+		oval.shown = shown
+		for _, image in ipairs(images) do image.Visible = shown end
+		glass.Group.Visible, glass.Rim.Visible = not shown, not shown
+	end
+	return oval
+end
+local function pulled(distance) return math.sign(distance) * (1 - math.exp(-math.abs(distance))) end
+function Window:_elastic(glass, raised)
+	local holder = glass.Holder
+	holder.AnchorPoint = Vector2.new(0.5, 0.5)
+	local drawn = holder:GetChildren()
+	local body = create("Frame", {
+		Name = "Body", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromScale(1, 1),
+	}, holder)
+	for _, object in ipairs(drawn) do object.Parent = body end
+	local zoom = create("UIScale", {}, body)
+	local light, direction, press, pullX, pullY
+	local growth, slim, sideways, symbols = 0, 1, 1, {}
+	local oval, sideX, sideY, strength, stage = nil, 0, 0, 1, nil
+	local function raise(active)
+		if not active then
+			if stage and not self.Destroyed then
+				body.Parent = holder
+				stage:Destroy()
+				stage = nil
+			end
+			return
+		end
+		local root = holder:FindFirstAncestor("Root")
+		if not root then return end
+		local scale = root.AbsoluteSize.X / math.max(root.Parent.Size.X.Offset, 1)
+		if scale <= 0 then return end
+		local place, size = (holder.AbsolutePosition - root.AbsolutePosition) / scale, holder.AbsoluteSize / scale
+		if not stage then
+			stage = create("Frame", {Name = "Lens", BackgroundTransparency = 1, ZIndex = 45}, root)
+			body.Parent = stage
+		end
+		stage.Position, stage.Size = UDim2.fromOffset(place.X, place.Y), UDim2.fromOffset(size.X, size.Y)
+	end
+	local function draw()
+		zoom.Scale = 1 + growth * press.value
+		local x, y = pullX.value * sideways, pullY.value
+		local stretch = math.exp(PRESS.Stretch * math.sqrt(slim) * (x * sideX - y * sideY))
+		local active = press.target == 1 or press.value ~= 0 or x ~= 0 or y ~= 0
+		if raised then raise(active) end
+		if oval then oval.show(active and not self.Flat) end
+		body.Size = UDim2.fromScale(stretch, 1 / stretch)
+		body.Position = UDim2.fromScale(0.5 + PRESS.Shift * slim * x, 0.5 + PRESS.Shift * slim * y)
+		for symbol, size in pairs(symbols) do symbol.Size = UDim2.fromOffset(size.X.Offset * stretch, size.Y.Offset / stretch) end
+	end
+	press, pullX, pullY = newSpring(0, 0.2, 0.7, draw, 0.004), newSpring(0, 0.12, 1, draw, 0.004), newSpring(0, 0.12, 1, draw, 0.004)
+	local glow = newSpring(0, 0.18, 1, function(value)
+		value = math.clamp(value, 0, 1)
+		local color = glass.color(self.Theme)
+		if color then
+			local tone = glass.tone(self.Theme, 1 + 0.65 * strength * value)
+			glass.Tint.BackgroundColor3 = tone
+			if oval then oval.fill.ImageColor3 = self.Theme.Window:Lerp(tone, 1 - glass.clear()) end
+		end
+		if light then light[light:IsA("ImageLabel") and "ImageTransparency" or "BackgroundTransparency"] = color and 1 or 1 - value end
+	end)
+	local function aim(input)
+		local offset = Vector2.new(input.Position.X, input.Position.Y) - body.AbsolutePosition - body.AbsoluteSize / 2
+		local half = body.AbsoluteSize / 2
+		local outside = Vector2.new(math.max(math.abs(offset.X) - half.X, 0), math.max(math.abs(offset.Y) - half.Y, 0)).Magnitude
+		local away = math.clamp(outside / (150 * self:_scale()), 0, 1)
+		if glass.color(self.Theme) then
+			strength = 1 - 0.55 * away
+			if glow.target == 1 then glow.update(glow.value) end
+			return
+		end
+		if not direction then return end
+		direction.Rotation = math.deg(math.atan2(offset.Y, offset.X))
+		if not self.Theme.Dark then
+			direction.Transparency = NumberSequence.new(0.55)
+			return
+		end
+		local lean = 0.06 * math.clamp(offset.Magnitude / half.Y, 0, 1)
+		local middle = 0.71 + 0.12 * away
+		direction.Transparency = NumberSequence.new(middle + lean, middle - lean)
+	end
+	local held
+	return body, function(input)
+		if not isPress(input) or held then return end
+		held = true
+		local size, start = holder.AbsoluteSize / self:_scale(), input.Position
+		local long = math.max(size.X, size.Y, 1)
+		slim = (math.min(size.X, size.Y) / long) ^ 0.4
+		sideways = math.min(PRESS.Sideways * size.Y / math.max(size.X, 1), 1)
+		growth = math.min(PRESS.Growth / long, PRESS.MaxGrowth)
+		if self.Flat then growth = -growth / 5 end
+		if next(symbols) == nil then
+			for _, object in ipairs(body:GetDescendants()) do
+				if object:IsA("ImageLabel") and object.Size.X.Offset > 0 and object.Size.X.Scale == 0 then symbols[object] = object.Size end
+			end
+		end
+		local round = math.abs(size.X - size.Y) < 1
+		press:To(1, table.unpack(PRESS.Down))
+		if not self.Flat then
+			if round and not oval then oval = newOval(glass, body) end
+			local missing = round and glassFiles["glass-round.png"].asset == ""
+			if missing and light and light:IsA("ImageLabel") then
+				light:Destroy()
+				light = nil
+			end
+			if not light and not glass.color(self.Theme) then
+				if round and not missing then
+					light = glassImage("glass-round.png", {Name = "Lens", ImageTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 15}, body)
+				else
+					light = create("Frame", {Name = "Lens", BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 15}, body)
+					corner(light)
+				end
+				direction = create("UIGradient", {}, light)
+			end
+			aim(input)
+			glow:To(1, 0.18)
+		end
+		follow(input, function(changed)
+			if self.Destroyed or self.Flat then return end
+			local delta = (changed.Position - start) / (PRESS.Reach * self:_scale())
+			pullX:To(pulled(delta.X), table.unpack(PRESS.Pull))
+			pullY:To(pulled(delta.Y), table.unpack(PRESS.Pull))
+			sideX, sideY = pullX.value < 0 and -1 or 1, pullY.value < 0 and -1 or 1
+			aim(changed)
+		end, function()
+			held = false
+			if self.Destroyed then return end
+			for _, spring in ipairs({press, pullX, pullY}) do spring:To(0, table.unpack(PRESS.Release)) end
+			sideX, sideY = pullX.value < 0 and -1 or 1, pullY.value < 0 and -1 or 1
+			glow:To(0, 0.45)
+		end)
+	end
+end
+local function smooth(value)
+	value = math.clamp(value, 0, 1)
+	return value * value * (3 - 2 * value)
+end
+local function rubber(over, limit)
+	return math.sign(over) * limit * (1 - 1 / (1 + 0.55 * math.abs(over) / limit))
+end
+local SLIDER_W, SLIDER_H = 37, 24
+local SWITCH_LENS = {width = 58, height = 39, zoomX = 0.88, zoomY = 0.8, wall = {near = 5.9, far = 7.3, top = 0.8, radius = 13}}
+local SLIDER_LENS = {width = 60, height = 38, zoomX = 1, zoomY = 1, start = 0.5, curve = 5}
+local FILLET_SIZE = Vector2.new(120, 96)
+local glassFiles = {}
+local function glassImage(file, props, parent)
+	local image = create("ImageLabel", props, parent)
+	image.BackgroundTransparency = 1
+	local known = glassFiles[file]
+	if not known then
+		known = {waiting = {}}
+		glassFiles[file] = known
+		task.spawn(function()
+			local ok, asset = pcall(cachedImage, ASSET_URL .. file, file)
+			known.asset = ok and asset or ""
+			for _, waiting in ipairs(known.waiting) do waiting.Image = known.asset end
+			known.waiting = {}
+		end)
+	end
+	if known.asset then image.Image = known.asset else table.insert(known.waiting, image) end
+	return image
+end
+local function rubber(over, limit)
+	return math.sign(over) * limit * (1 - 1 / (1 + 0.55 * math.abs(over) / limit))
+end
+function Window:_sliderThumb(parent, describe, switch)
+	describe = describe or function()
+		return {width = switch.width, height = switch.height, color = switch.track.BackgroundColor3, first = 0, fill = switch.width, last = switch.width}
+	end
+	local shape = switch and SWITCH_LENS or SLIDER_LENS
+	local thumb = {x = 0, stretch = 0}
+	local restWidth, restHeight = SLIDER_W, SLIDER_H
+	local function measure()
+		local scale = pixelRatio * self.BaseScale
+		local function snap(value) return math.max(1, math.floor(value * scale + 0.5)) / scale end
+		local gap = snap(2)
+		switch.width, switch.height = snap(64), snap(28)
+		restWidth, restHeight = snap(SLIDER_W), switch.height - gap * 2
+		switch.track.Size = UDim2.fromScale(switch.width / 64, switch.height / 28)
+		thumb.x = gap + restWidth / 2 + thumb.progress * (switch.width - gap * 2 - restWidth)
+	end
+	local holder = create("Frame", {
+		Name = "Thumb", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(SLIDER_W, SLIDER_H), ZIndex = 5,
+	}, parent)
+	corner(holder)
+	local shadow = create("UIShadow", {Name = "ThumbShadow", Color = Color3.new(), Transparency = 0.82}, holder)
+	local solid = create("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1), ZIndex = 10}, holder)
+	corner(solid)
+	local strokes, lens = nil, nil
+	local function buildRim()
+		strokes = {}
+		local key = NumberSequenceKeypoint.new
+		for index, spec in ipairs({
+			{0, 0.6, Color3.new(), 0, {key(0, 0.55), key(0.3, 0.8), key(0.7, 0.8), key(1, 0.55)}, 0, {key(0, 0.2), key(0.3, 0.35), key(0.7, 0.35), key(1, 0.2)}, 0.9},
+			{0.6, 0.8, Color3.new(1, 1, 1), 90, {key(0, 0.4), key(0.1, 0.6), key(0.24, 1), key(0.76, 1), key(1, 0.4)}, 90, {key(0, 0.66), key(0.1, 0.86), key(0.24, 1), key(0.76, 1), key(1, 0.7)}, 0.5},
+		}) do
+			local frame = create("Frame", {
+				Name = "Lens", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5),
+				Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.new(1, -spec[1] * 2, 1, -spec[1] * 2), ZIndex = 6,
+			}, holder)
+			corner(frame)
+			local stroke = create("UIStroke", {Color = spec[3], BorderStrokePosition = Enum.BorderStrokePosition.Inner}, frame)
+			self:_bind(stroke, "Thickness", function(theme) return theme.Dark and spec[8] or spec[2] end)
+			local gradient = create("UIGradient", {}, stroke)
+			self:_bind(gradient, "Rotation", function(theme) return theme.Dark and spec[6] or spec[4] end)
+			self:_bind(gradient, "Transparency", function(theme)
+				if index == 2 and switch and not theme.Dark then return NumberSequence.new(1) end
+				return NumberSequence.new(theme.Dark and spec[7] or spec[5])
+			end)
+			table.insert(strokes, {stroke = stroke, frame = frame})
+		end
+	end
+	local function buildLens()
+		local group = create("CanvasGroup", {Name = "Lens", Size = UDim2.fromScale(1, 1), BackgroundColor3 = self.Theme.Card, ZIndex = 1}, holder)
+		corner(group)
+		lens = {group = group, funnels = {}}
+		if not switch then
+			lens.rest = create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), ZIndex = 1}, group)
+			corner(lens.rest)
+		end
+		lens.copy = create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), ZIndex = 2}, group)
+		corner(lens.copy)
+		lens.haze = create("UIShadow", {Name = "ThumbShadow", Offset = UDim2.new(), Enabled = false}, lens.copy)
+		if switch then
+			lens.outer = create("Frame", {Size = UDim2.fromScale(1, 1), ZIndex = 1}, group)
+			lens.outerLight = create("UIGradient", {}, lens.outer)
+			lens.wall = create("Frame", {ZIndex = 2}, group)
+			corner(lens.wall, shape.wall.radius)
+			lens.copy.ZIndex = 3
+		end
+		for side = -1, 1, 2 do
+			local funnel = {side = side, bites = {}}
+			if not switch then funnel.block = create("Frame", {ZIndex = 4}, group) end
+			for index, edge in ipairs({"Bottom", "Top"}) do
+				if switch then
+					local offset, size = Vector2.zero, FILLET_SIZE
+					if side > 0 then offset, size = Vector2.new(FILLET_SIZE.X, 0), Vector2.new(-FILLET_SIZE.X, size.Y) end
+					if index == 2 then offset, size = Vector2.new(offset.X, FILLET_SIZE.Y), Vector2.new(size.X, -FILLET_SIZE.Y) end
+					funnel.bites[index] = {frame = glassImage("glass-fillet.png", {ZIndex = 4, ImageRectOffset = offset, ImageRectSize = size}, group)}
+				else
+					local bite = create("Frame", {ZIndex = 5}, group)
+					funnel.bites[index] = {frame = bite, corner = corner(bite, 0), key = edge .. (side < 0 and "Left" or "Right") .. "Radius"}
+				end
+			end
+			table.insert(lens.funnels, funnel)
+		end
+		local shade = glassImage("glass-shade.png", {Size = UDim2.fromScale(1, 1), ImageColor3 = Color3.new(), ZIndex = 6}, group)
+		self:_bind(shade, "ImageTransparency", function(theme) return theme.Dark and 0.83 or 0.9 end)
+	end
+	function thumb.refract()
+		if not holder.Parent or not lens then return end
+		local track = describe()
+		local press, glass = math.clamp(thumb.press.value, 0, 1), math.clamp(thumb.glass.value, 0, 1)
+		local width, height = thumb.width, thumb.height
+		local zoom = lerp(1, shape.zoomX, press)
+		local white = Color3.new(1, 1, 1)
+		local dark = self.Theme.Dark
+		local _, strength = track.color:ToHSV()
+		local lift = dark and lerp(0.1, 0.03, strength) or 0.05
+		local color = track.color:Lerp(white, lift)
+		local rest = not track.rest and color or dark and track.rest:Lerp(white, 0.075 * glass) or track.rest
+		local trackHeight = track.height * lerp(1, shape.zoomY, press)
+		local function show(frame, from, to)
+			frame.Position = UDim2.fromScale(0.5 + ((from + to) / 2 - thumb.x) * zoom / width, 0.5)
+			frame.Size = UDim2.fromScale(math.max(to - from, 0) * zoom / width, trackHeight / height)
+		end
+		local reaches = {thumb.x - track.first - width / 2, track.last - thumb.x - width / 2}
+		local function beyond(side) return switch and 5 * math.clamp(reaches[side] / 1.5, 0, 1) or 0 end
+		show(lens.copy, track.first - beyond(1), track.fill + beyond(2))
+		lens.copy.BackgroundColor3 = color
+		local blurred = glass < 0.97 and track.fill > track.first
+		lens.copy.BackgroundTransparency = blurred and 1 - glass * glass or 0
+		lens.haze.Enabled = blurred
+		if blurred then
+			lens.haze.Color, lens.haze.Transparency = color, 0.3
+			lens.haze.BlurRadius = UDim.new(0, 1 + 9 * (1 - glass))
+		end
+		if lens.rest then
+			show(lens.rest, track.first, track.last)
+			lens.rest.BackgroundColor3 = rest
+		end
+		local card = self.Theme.Card:Lerp(white, dark and 0.088 * glass or 0)
+		local gap = (height - trackHeight) / 2
+		local function put(funnel, object, from, to, top, bottom)
+			if funnel.side > 0 then from, to = width - to, width - from end
+			object.Position = UDim2.fromScale(from / width, top / height)
+			object.Size = UDim2.fromScale((to - from) / width, (bottom - top) / height)
+		end
+		if switch then
+			local wall = shape.wall
+			local covered, sides = {}, {}
+			for index, reach in ipairs(reaches) do
+				covered[index] = math.clamp((reach + 7) / 3, 0, 1) * glass
+				sides[index] = (wall.near * math.clamp((reach + 6) / 6, 0, 1) + (wall.far - wall.near) * math.clamp(reach / 12, 0, 1)) * glass
+			end
+			lens.outer.BackgroundColor3 = color
+			local key = NumberSequenceKeypoint.new
+			lens.outerLight.Transparency = NumberSequence.new({
+				key(0, 1 - covered[1]), key(0.27, 1 - covered[1]), key(0.42, 1 - math.max(covered[1], covered[2] * 0.7) * 0.6),
+				key(0.58, 1 - math.max(covered[2], covered[1] * 0.7) * 0.6), key(0.73, 1 - covered[2]), key(1, 1 - covered[2]),
+			})
+			lens.wall.BackgroundColor3 = card
+			lens.wall.Position = UDim2.fromScale(sides[1] / width, wall.top / height)
+			lens.wall.Size = UDim2.fromScale((width - sides[1] - sides[2]) / width, 1 - wall.top * 2 / height)
+			for index, funnel in ipairs(lens.funnels) do
+				local transparency = 1 - math.clamp(reaches[index] / 1.5, 0, 1) * glass
+				local from, size = sides[index] + 0.9, lerp(0.5, 1, math.clamp(reaches[index] / 12, 0, 1))
+				for row, fillet in ipairs(funnel.bites) do
+					local image = fillet.frame
+					image.ImageColor3, image.ImageTransparency = color, transparency
+					if row == 1 then put(funnel, image, from, from + 5 * size, gap - 2.2 * size, gap + 1.8 * size) else put(funnel, image, from, from + 5 * size, height - gap - 1.8 * size, height - gap + 2.2 * size) end
+				end
+			end
+		else
+			local start, curve = shape.start, shape.curve * height / shape.height
+			for index, funnel in ipairs(lens.funnels) do
+				local amount = math.clamp((reaches[index] + 2) / 4, 0, 1) * glass
+				funnel.block.BackgroundColor3 = index == 1 and track.fill > track.first and color or rest
+				funnel.block.BackgroundTransparency = 1 - amount
+				put(funnel, funnel.block, 0, start + curve, 0, height)
+				local stop = start + curve * 2
+				for row, bite in ipairs(funnel.bites) do
+					bite.frame.BackgroundColor3 = card
+					bite.corner[bite.key] = UDim.new(0, curve)
+					if row == 1 then put(funnel, bite.frame, start, stop, gap - 30, gap) else put(funnel, bite.frame, start, stop, height - gap, height - gap + 30) end
+				end
+			end
+		end
+		lens.group.BackgroundColor3 = card
+	end
+	function thumb.render()
+		local press = thumb.press.value
+		local glass = math.clamp(thumb.glass.value, 0, 1)
+		if switch then measure() end
+		thumb.width = lerp(restWidth, shape.width, press) * (1 + thumb.stretch)
+		thumb.height = lerp(restHeight, shape.height, press) * (1 - thumb.stretch * 0.8)
+		if switch then
+			local x = thumb.x
+			if self.Flat and press < 0.01 then
+				local half = restWidth / 2
+				local left, right = math.max(x - half, 0), math.min(x + half, switch.width)
+				x, thumb.width = (left + right) / 2, right - left
+			end
+			holder.Position = UDim2.fromScale(x / 64, switch.height / 2 / 28)
+			holder.Size = UDim2.fromScale(thumb.width / 64, thumb.height / 28)
+		else
+			local width, area = describe().width, 36
+			holder.Position = UDim2.fromScale(thumb.x / width, 0.5)
+			holder.Size = UDim2.fromScale(thumb.width / width, thumb.height / area)
+		end
+		shadow.BlurRadius = UDim.new(0, lerp(8, 12, glass))
+		shadow.Offset = UDim2.fromOffset(0, lerp(switch and 0 or 1, 7, glass))
+		solid.BackgroundTransparency = glass
+		if glass > 0.01 then
+			if not strokes then buildRim() end
+			if not lens then buildLens() end
+			for _, item in ipairs(strokes) do item.stroke.Transparency = 1 - glass end
+			pendingLenses[thumb] = true
+		elseif lens and thumb.glass.target == 0 then
+			lens.group:Destroy()
+			for _, item in ipairs(strokes) do item.frame:Destroy() end
+			lens, strokes = nil, nil
+		end
+	end
+	thumb.press = newSpring(0, 0.27, 0.5, function() thumb.render() end)
+	thumb.glass = newSpring(0, 0.12, 1, function() thumb.render() end)
+	local lastVelocity = 0
+	thumb.jelly = newSpring(0, 2 * math.pi / 13.5, 0.45, function(value)
+		thumb.stretch = math.clamp(value, -0.16, 0.12) * math.clamp(thumb.press.value, 0, 1)
+		thumb.render()
+	end)
+	function thumb.move(x, velocity)
+		if switch then thumb.progress = (x - switch.low) / (switch.high - switch.low) else thumb.x = x end
+		if velocity and not self.Flat then
+			thumb.jelly.velocity += math.clamp((math.abs(velocity) - math.abs(lastVelocity)) / 260, -1, 1)
+			lastVelocity = velocity
+			thumb.jelly:To(0)
+		end
+		thumb.render()
+	end
+	function thumb.down()
+		if self.Flat then return end
+		thumb.press:To(1, 0.27, 0.5)
+		thumb.glass:To(1, 0.12)
+	end
+	function thumb.up()
+		lastVelocity = 0
+		if thumb.press.value == 0 and thumb.press.target == 0 then return end
+		thumb.press:To(0, 0.44, 0.68)
+		thumb.glass:To(0, 0.24)
+	end
+	thumb.Holder = holder
+	return thumb
+end
 function Window:_pressable(holder, amount, callback)
+	local glass = self.Glasses and self.Glasses[holder]
+	if not glass then return self:_pressPlain(holder, amount, callback) end
+	local _, down = self:_elastic(glass, true)
+	local hit = create("TextButton", {Text = "", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 20}, glass.Holder)
+	self:_connect(hit.InputBegan, down)
+	self:_connect(hit.Activated, function() callback() end)
+end
+function Window:_pressPlain(holder, amount, callback)
 	holder.AnchorPoint = Vector2.new(0.5, 0.5)
 	local zoom = create("UIScale", {}, holder)
 	local baseSize, width, height, hidden = holder.Size, 1, 1, false
@@ -1809,6 +2291,7 @@ function Window:Minimize(minimized)
 	if self.Destroyed or (self.Minimized == true) == minimized then return end
 	self.Minimized = minimized
 	self:_closeMenu()
+	if self.Island then self.Island.refresh() end
 	if self.Root.Parent ~= self.Canvas then
 		self.Open:Snap(1)
 		self.Canvas.Size = self.Holder.Size
@@ -1951,6 +2434,10 @@ function Window:_buildSidebar(options)
 	self:_bind(clear, "ImageColor3", "Secondary")
 	self:_connect(box:GetPropertyChangedSignal("Text"), function() clear.Visible = box.Text ~= "" end)
 	self:_connect(clear.Activated, function() box.Text = "" end)
+	local down = select(2, self:_elastic(search))
+	search.Holder.Position = UDim2.new(0.5, 0, 0, searchTop + 21)
+	self:_connect(search.Holder.InputBegan, down)
+	self:_connect(box.InputBegan, down)
 	local scene = create("Frame", {BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1)}, search.Backdrop)
 	local captured = 0
 	function self._refreshSearch()
@@ -2686,6 +3173,16 @@ function Section:Switch(options)
 		element:Set(value)
 		window:_record(element)
 	end
+	function element:Tap(value)
+		if not Glass.ready(window) or window:_unseen(self.Section.Tab) then return self:Set(value) end
+		liquidStart()
+		liquid.down, liquid.hold = false, os.clock() + 0.3
+		self:Set(value)
+		if liquid then
+			liquid.to = rest(value)
+			Glass.run(liquidStep)
+		end
+	end
 	local from, moved, shown, began
 	window:_drag(area, function()
 		from, moved, shown, began = travel.value, false, element.Value, os.clock()
@@ -2736,75 +3233,6 @@ function Section:Slider(options)
 	local low, high, step = options.Min or 0, options.Max or 100, options.Step or 1
 	local hasTitle = options.Title ~= nil
 	local extra = hasTitle and options.Description and 16 or 0
-	local row = self:_row({Title = nil, Icon = options.Icon, Color = options.Color}, hasTitle and 78 + extra or ROW)
-	local element = Lazy.adopt(options, {})
-	local suffix = options.Suffix or ""
-	local readout
-	if hasTitle then
-		row.Search = {options.Title, options.Description or ""}
-		if options.Description then
-			window:_text({Text = options.Description, TextSize = 12, Position = UDim2.fromOffset(row.Left, 30), Size = UDim2.new(1, -row.Left - 20, 0, 16)}, "Secondary", row.Frame)
-		end
-		window:_text({Text = options.Title, TextSize = 16, Position = UDim2.fromOffset(row.Left, 8), Size = UDim2.new(1, -row.Left - 110, 0, 24)}, "Label", row.Frame)
-		readout = window:_text({
-			TextSize = 16, TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -20, 0, 8), Size = UDim2.fromOffset(90, 24),
-		}, "Secondary", row.Frame)
-	end
-	local left, right = row.Left, 20
-	local centre = hasTitle and 54 + extra or ROW / 2
-	local caps = {}
-	local function cap(value, side)
-		if not value then return 0 end
-		local anchor = Vector2.new(side, 0.5)
-		local position = UDim2.new(side, side == 0 and left or -right, 0, centre)
-		if Library:_findIcon(value) then
-			caps[side] = {window:_icon(value, 20, "Secondary", {AnchorPoint = anchor, Position = position}, row.Frame), "ImageTransparency"}
-			return 30
-		end
-		caps[side] = {window:_text({
-			Text = tostring(value), TextSize = 14, AnchorPoint = anchor, Position = position, Size = UDim2.fromOffset(44, 20),
-			TextXAlignment = side == 0 and Enum.TextXAlignment.Left or Enum.TextXAlignment.Right,
-		}, "Secondary", row.Frame), "TextTransparency"}
-		return 52
-	end
-	left += cap(options.Left, 0)
-	right += cap(options.Right, 1)
-	local area = create("Frame", {
-		BackgroundTransparency = 1, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, left, 0, centre), Size = UDim2.new(1, -left - right, 0, 36), Active = true,
-	}, row.Frame)
-	local base = create("Frame", {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.new(1, 0, 0, 6)}, area)
-	corner(base)
-	window:_bind(base, "BackgroundColor3", "Fill")
-	local fill = create("Frame", {Size = UDim2.fromScale(0, 1)}, base)
-	corner(fill)
-	window:_bind(fill, "BackgroundColor3", "Accent")
-	local function trackSize() return Vector2.new(math.max(area.AbsoluteSize.X / window:_scale(), THUMB_W + 1), 6) end
-	local thumb
-	thumb = window:_thumb(area, function() return trackSize().X end)
-	local function place(value, velocity)
-		local x = THUMB_W / 2 + math.clamp(value, 0, 1) * (trackSize().X - THUMB_W)
-		fill.Size = UDim2.new(0, x - (Glass.ready(window) and THUMB_W / 2 or 0), 1, 0)
-		thumb.move(x, velocity)
-	end
-	window:_bind(base, "Position", function() return UDim2.new(0, Glass.ready(window) and THUMB_W / 2 or 0, 0.5, 0) end)
-	window:_bind(base, "Size", function() return UDim2.new(1, Glass.ready(window) and -THUMB_W or 0, 0, 6) end)
-	local travel = newSpring(0, 0.35, 1, function(value, velocity) place(value, velocity * trackSize().X) end, 0.0005)
-	window:_connect(area:GetPropertyChangedSignal("AbsoluteSize"), function() place(travel.value) end)
-	window:_bind(fill, "Size", function()
-		local x = THUMB_W / 2 + math.clamp(travel.value, 0, 1) * (trackSize().X - THUMB_W)
-		return UDim2.new(0, x - (Glass.ready(window) and THUMB_W / 2 or 0), 1, 0)
-	end)
-	local liquid, liquidStep
-	local function slide(ratio, response)
-		if liquid then
-			if not liquid.down then
-				liquid.goal = ratio
-				Glass.run(liquidStep)
-			end
-			return
-		end
-		if window.Flat or window:_unseen(self.Tab) then travel:Snap(ratio) else travel:To(ratio, response, 1) end
-	end
 	local fine = options.Fine
 	if fine and fine.Min <= low and fine.Max >= high then step, fine = fine.Step or 1, nil end
 	local share = fine and (fine.Share or 0.3) or 0
@@ -2829,114 +3257,128 @@ function Section:Slider(options)
 		if ratio >= fineStart + share then return high - (1 - ratio) / unit end
 		return fine.Min + (ratio - fineStart) / share * (fine.Max - fine.Min)
 	end
+	local suffix = options.Suffix or ""
+	local element = Lazy.adopt(options, {Value = quantise(options.Default or low)})
+	local readout, slide
 	local function write(value)
 		element.Value = value
 		if readout then window:_say(readout, "Text", tostring(value) .. suffix) end
 	end
-	write(quantise(options.Default or low))
-	element._thumb = thumb
-	travel:Snap(toRatio(element.Value))
 	function element:Set(value, silent)
 		value = quantise(value)
 		local changed = value ~= self.Value
 		write(value)
-		slide(toRatio(value), 0.35)
+		if slide then slide(toRatio(value), 0.35) end
 		if changed and not silent then fire(options.Callback, value) end
 	end
-	local function choose(ratio)
-		local value = quantise(fromRatio(ratio))
-		if value == element.Value then return end
-		write(value)
-		fire(options.Callback, value)
-	end
-	function liquidStep(dt)
-		if not liquid then return false end
-		if window.Destroyed or not area.Parent then return false end
-		local width, unit = trackSize().X, Glass.Unit
-		local first, last = THUMB_W / 2, width - THUMB_W / 2
-		local moving = liquid.down
-		if Glass.ease(liquid, "press", liquid.pressTo, liquid.pressTo > liquid.press and 0.014 or 0.06, dt) then moving = true end
-		if not liquid.down and Glass.ease(liquid, "x", first + liquid.goal * (last - first), 0.07, dt, 0.02) then moving = true end
-		local over = liquid.x < first and liquid.x - first or liquid.x > last and liquid.x - last or 0
-		local stretch = 24 * unit * (1 - math.exp(-math.abs(over) / (55 * unit)))
-		local from, to, x = first, last, math.clamp(liquid.x, first, last)
-		if over > 0 then
-			from, to, x = first + stretch * 0.35, last + stretch, last + stretch
-		elseif over < 0 then
-			from, to, x = first - stretch * 0.6, last - stretch * 0.1, first - stretch * 0.6
-		end
-		base.Position, base.Size = UDim2.fromScale(from / width, 0.5), UDim2.new((to - from) / width, 0, 0, 6)
-		fill.Size = UDim2.fromScale((x - from) / (to - from), 1)
-		local left, right = (x - from) / unit, (to - x) / unit
-		local function frame(distance) return math.clamp(math.floor(distance / 2 + 0.5), 0, 46) end
-		local near = right < left
-		liquid.view.mask(1, 47 + frame(near and right or left), near, base.BackgroundColor3)
-		liquid.view.mask(2, frame(left), false, fill.BackgroundColor3, left >= 1)
-		local card = window:_lensColor()
-		local reach = liquid.view.draw(UDim2.fromScale(x / width, 0.5), liquid.press, card, Glass.brightness(card))
-		for side, cap in pairs(caps) do
-			local covered = side == 0 and x - reach < first - 31 * unit or side == 1 and x + reach > last + 31 * unit
-			if Glass.ease(liquid, side, covered and 1 or 0, 0.05, dt) then moving = true end
-			cap[1][cap[2]] = liquid[side]
-		end
-		if not moving then
-			liquid.view.destroy()
-			travel:Hold(liquid.goal)
-			liquid = nil
-			base.Position, base.Size = UDim2.new(0, Glass.ready(window) and THUMB_W / 2 or 0, 0.5, 0), UDim2.new(1, Glass.ready(window) and -THUMB_W or 0, 0, 6)
-			place(travel.value)
-			thumb.Holder.Visible = true
-		end
-		return moving
-	end
-	local from, before
-	window:_drag(area, function(input)
-		window:_activePage().ScrollingEnabled = false
-		before = element.Value
-		local x = (input.Position.X - area.AbsolutePosition.X) / window:_scale()
-		if Glass.ready(window) then
-			local width = trackSize().X
-			if not liquid then
-				liquid = {view = Glass.view(area, false), x = THUMB_W / 2 + math.clamp(travel.value, 0, 1) * (width - THUMB_W), press = 0, goal = travel.value, [0] = 0, [1] = 0}
-				travel:Stop()
-				thumb.Holder.Visible = false
+	local ends = {[0] = options.Left and Library:_findIcon(options.Left), [1] = options.Right and Library:_findIcon(options.Right)}
+	local row = self:_row({Icon = options.Icon, Color = options.Color}, hasTitle and 78 + extra or ROW)
+	do
+		if hasTitle then
+			if options.Description then
+				window:_text({Text = options.Description, TextSize = 12, Position = UDim2.fromOffset(row.Left, 30), Size = UDim2.new(1, -row.Left - 20, 0, 16)}, "Secondary", row.Frame)
 			end
-			if math.abs(x - liquid.x) >= 95 * Glass.Unit then liquid.x = x end
-			liquid.down, liquid.pressTo, liquid.from = true, 1, liquid.x
-			choose(math.clamp((liquid.x - THUMB_W / 2) / (width - THUMB_W), 0, 1))
-			liquidStep(0)
-			return Glass.run(liquidStep)
+			window:_text({Text = options.Title, TextSize = 16, Position = UDim2.fromOffset(row.Left, 8), Size = UDim2.new(1, -row.Left - 110, 0, 24)}, "Label", row.Frame)
+			readout = window:_text({
+				TextSize = 16, TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -20, 0, 8), Size = UDim2.fromOffset(90, 24),
+			}, "Secondary", row.Frame)
 		end
-		from = math.abs(x - thumb.x) < 26 and travel.value or math.clamp((x - THUMB_W / 2) / (trackSize().X - THUMB_W), 0, 1)
-		slide(from, 0.12)
-		local value = quantise(fromRatio(from))
-		if value ~= element.Value then
-			write(value)
-			fire(options.Callback, value)
+		local left, right = row.Left, 20
+		local centre = hasTitle and 54 + extra or ROW / 2
+		local caps = {}
+		local function cap(value, side)
+			if not value then return 0 end
+			local anchor = Vector2.new(side, 0.5)
+			local position = UDim2.new(side, side == 0 and left or -right, 0, centre)
+			if ends[side] then
+				caps[side] = {icon = window:_icon(ends[side], 20, "Secondary", {AnchorPoint = anchor, Position = position}, row.Frame), position = position}
+				return 30
+			end
+			window:_text({
+				Text = tostring(value), TextSize = 14, AnchorPoint = anchor, Position = position, Size = UDim2.fromOffset(44, 20),
+				TextXAlignment = side == 0 and Enum.TextXAlignment.Left or Enum.TextXAlignment.Right,
+			}, "Secondary", row.Frame)
+			return 52
 		end
-	end, function(delta)
-		if liquid then
-			liquid.x = liquid.from + delta.X / window:_scale()
-			return choose(math.clamp((liquid.x - THUMB_W / 2) / (trackSize().X - THUMB_W), 0, 1))
+		left += cap(options.Left, 0)
+		right += cap(options.Right, 1)
+		local area = create("Frame", {
+			BackgroundTransparency = 1, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, left, 0, centre), Size = UDim2.new(1, -left - right, 0, 36), Active = true,
+		}, row.Frame)
+		local base = create("Frame", {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.new(1, 0, 0, 6)}, area)
+		corner(base)
+		window:_bind(base, "BackgroundColor3", "Fill")
+		local fill = create("Frame", {Size = UDim2.fromScale(0, 1)}, base)
+		corner(fill)
+		window:_bind(fill, "BackgroundColor3", "Accent")
+		local function trackWidth() return math.max(area.AbsoluteSize.X / window:_scale(), SLIDER_W + 1) end
+		local thumb
+		local first, filled, last = 0, 0, 0
+		thumb = window:_sliderThumb(area, function()
+			return {width = trackWidth(), height = 6, color = fill.BackgroundColor3, rest = base.BackgroundColor3, first = first, fill = filled, last = last}
+		end)
+		local pulled, held = 0, false
+		local function place(value, velocity)
+			local width = trackWidth()
+			local start, stop = SLIDER_W / 2, width - SLIDER_W / 2
+			local x = start + value * (stop - start)
+			local over = x - math.clamp(x, start, stop)
+			first = over * (over < 0 and 0.72 or 0.29)
+			last = width + over * (over < 0 and 0.29 or 0.72)
+			local toEnd = math.clamp((x - stop) / 7 + 1, 0, 1) - math.clamp((start - x) / 7 + 1, 0, 1)
+			filled = math.clamp(x + toEnd * SLIDER_W / 2, first, last)
+			base.Position, base.Size = UDim2.new(0, first, 0.5, 0), UDim2.new(1, last - first - width, 0, 6)
+			fill.Size = UDim2.new(0, filled - first, 1, 0)
+			if over ~= pulled then
+				pulled = over
+				for side, item in pairs(caps) do
+					local pull = (side == 0) == (over < 0) and over or 0
+					item.icon.Position = item.position + UDim2.fromOffset(pull * 0.46, 0)
+					item.icon.Size = UDim2.fromOffset(20 + math.abs(pull) * 0.28, 20 + math.abs(pull) * 0.28)
+				end
+			end
+			thumb.move(x, velocity)
 		end
-		local position = math.clamp(from + delta.X / window:_scale() / (trackSize().X - THUMB_W), 0, 1)
-		slide(position, 0.09)
-		local value = quantise(fromRatio(position))
-		if value ~= element.Value then
-			write(value)
-			fire(options.Callback, value)
+		local travel = newSpring(0, 0.35, 1, function(value, velocity) place(value, velocity * trackWidth()) end, 0.0005)
+		window:_connect(area:GetPropertyChangedSignal("AbsoluteSize"), function() place(travel.value) end)
+		function slide(ratio, response)
+			if window.Flat then travel:Snap(ratio) else travel:To(ratio, response, 1) end
 		end
-	end, function()
-		window:_activePage().ScrollingEnabled = true
-		if liquid then
-			liquid.down, liquid.pressTo, liquid.goal = false, 0, toRatio(element.Value)
-			Glass.run(liquidStep)
+		write(element.Value)
+		travel:Snap(toRatio(element.Value))
+		local from, before
+		window:_drag(area, function(input)
+			window:_activePage().ScrollingEnabled = false
+			before = element.Value
+			local x = (input.Position.X - area.AbsolutePosition.X) / window:_scale()
+			from = math.abs(x - thumb.x) < 26 and math.clamp(travel.value, 0, 1) or math.clamp((x - SLIDER_W / 2) / (trackWidth() - SLIDER_W), 0, 1)
+			thumb.down()
+			slide(from, 0.12)
+			local value = quantise(fromRatio(from))
+			if value ~= element.Value then
+				write(value)
+				fire(options.Callback, value)
+			end
+		end, function(delta)
+			local range = trackWidth() - SLIDER_W
+			local wanted = from + delta.X / window:_scale() / range
+			local position = math.clamp(wanted, 0, 1)
+			slide(window.Flat and position or position + rubber((wanted - position) * range, 18) / range, 0.09)
+			local value = quantise(fromRatio(position))
+			if value ~= element.Value then
+				write(value)
+				fire(options.Callback, value)
+			end
+		end, function()
+			window:_activePage().ScrollingEnabled = true
+			slide(toRatio(element.Value), 0.3)
+			held = false
+		thumb.up()
+		place(travel.value)
 			if element.Value ~= before then window:_record(element) end
-			return
-		end
-		slide(toRatio(element.Value), 0.3)
-		if element.Value ~= before then window:_record(element) end
-	end, true)
+		end, true)
+	end
+	if hasTitle then row.Search = {options.Title, options.Description or ""} end
 	return self:_register(options, element, "Slider")
 end
 function Section:Textbox(options)
@@ -4003,7 +4445,7 @@ function Section:LanguagePicker(options)
 	return window.LanguagePicker
 end
 function Window:AddAppearanceTab()
-	local tab = self:Tab({Title = "Appearance", Icon = "palette"})
+	local tab = self:_settingsTab()
 	local look = tab:Section({Title = "Appearance"})
 	local themes = sortedKeys(Library.Themes)
 	table.insert(themes, 1, "Auto")
@@ -4031,7 +4473,7 @@ function Window:AddAppearanceTab()
 	return tab
 end
 function Window:AddConfigTab()
-	local tab = self:Tab({Title = "Configs & Macros", Icon = "folder"})
+	local tab = self:_settingsTab()
 	local configs = tab:Section({Title = "Configs", Description = not canSave and "This executor cannot save files." or nil})
 	configs:Switch({Title = "Auto Save", Description = "Remembers everything you change for next time", Default = self:IsAutoSaving(), Flag = false, Callback = function(value) self:SetAutoSave(value) end})
 	local configName = configs:Textbox({Title = "Name", Placeholder = "My Config", Flag = false})
@@ -4095,6 +4537,10 @@ function Window:AddConfigTab()
 	local top = tab:Section({Title = "Dynamic Island"})
 	top:Switch({Title = "Show Dynamic Island", Description = "Shows what is running at the top of your screen", Default = not self.IslandOff, Flag = "SilenceUI/StatusPill", Save = true, Callback = function(value)
 		self.IslandOff = not value
+		if self.Island then self.Island.refresh() end
+	end})
+	top:Switch({Title = "Only When Minimized", Description = "Hides it while the menu is open", Default = false, Flag = "SilenceUI/IslandHidden", Save = true, Callback = function(value)
+		self.IslandWhenHidden = value
 		if self.Island then self.Island.refresh() end
 	end})
 	local macros = tab:Section({Title = "Macros"})
@@ -4207,7 +4653,7 @@ function Window:_useKey(element, down)
 	if element.Kind == "Switch" then
 		local value = down
 		if not hold then value = not element.Value end
-		element:Set(value)
+		if element.Tap then element:Tap(value) else element:Set(value) end
 		self:_record(element)
 		text = value and "On" or "Off"
 	elseif element.Kind == "Keybind" then
@@ -4459,19 +4905,22 @@ function Window:_openPicker(element, anchor)
 	shield.Activated:Connect(function() self:_closeMenu() end)
 end
 function Window:_buildIsland()
-	local HEIGHT, LINE = 38, 50
-	local scale = 1
-	local WHITE, GREY, BUTTON = function() return Color3.new(1, 1, 1) end, function() return hex("98989F") end, function() return hex("2C2C2E") end
-	local island = {order = {}, clocks = {}, showing = false, open = false}
-	local holder = create("Frame", {Name = "Island", AnchorPoint = Vector2.new(0.5, 0), Size = UDim2.fromOffset(120, HEIGHT), Visible = false, Active = true, ZIndex = 450, BackgroundColor3 = hex("050506")}, self.Gui)
-	local rounding = corner(holder, HEIGHT / 2)
-	create("UIShadow", {BlurRadius = UDim.new(0, 22), Offset = UDim2.fromOffset(0, 6), Color = Color3.new(), Transparency = 0.65}, holder)
-	create("UIStroke", {Thickness = 1, Color = hex("2A2A2D"), BorderStrokePosition = Enum.BorderStrokePosition.Inner}, holder)
-	local zoom = create("UIScale", {Scale = scale}, holder)
-	local function layer() return create("CanvasGroup", {BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), GroupTransparency = 1, Visible = false}, holder) end
-	local compact, list = layer(), layer()
-	local shown, wide, tall, opened
-	local center, free = 0, nil
+	local HEIGHT, LINE, WIDE = 38, 50, 340
+	local BLACK = hex("050506")
+	local WHITE, GREY = function() return Color3.new(1, 1, 1) end, function() return hex("98989F") end
+	local island = {order = {}, views = {}, showing = false, open = false, top = self:GetStart().islandTop}
+	local root = create("Frame", {Name = "Island", AnchorPoint = Vector2.new(0.5, 0), Size = UDim2.fromOffset(HEIGHT, HEIGHT), BackgroundTransparency = 1, Visible = false, ZIndex = 450}, self.Gui)
+	local zoom = create("UIScale", {}, root)
+	local function blob()
+		local frame = create("TextButton", {Text = "", AutoButtonColor = false, AnchorPoint = Vector2.new(0.5, 0), BackgroundColor3 = BLACK, Position = UDim2.fromScale(0.5, 0), Size = UDim2.fromOffset(HEIGHT, HEIGHT)}, root)
+		local rounding = corner(frame, HEIGHT / 2)
+		create("UIShadow", {BlurRadius = UDim.new(0, 22), Offset = UDim2.fromOffset(0, 6), Color = Color3.new(), Transparency = 0.65}, frame)
+		create("UIStroke", {Thickness = 1, Color = hex("2A2A2D"), ApplyStrokeMode = Enum.ApplyStrokeMode.Border, BorderStrokePosition = Enum.BorderStrokePosition.Inner}, frame)
+		return frame, rounding
+	end
+	local pill, rounding = blob()
+	local bubble = blob()
+	local scale, center, free = 1, 0, nil
 	local function measure()
 		local viewport = workspace.CurrentCamera.ViewportSize
 		scale = math.clamp(math.min(viewport.X / 1100, viewport.Y / 620), 0.72, 1.1)
@@ -4480,111 +4929,203 @@ function Window:_buildIsland()
 		free = ok and bar.Width > 100 and bar or Rect.new(0, 0, viewport.X, 58)
 	end
 	measure()
+	local shown, wide, tall, split
 	local function draw()
-		local amount = shown.value
-		local width, height = math.max(wide.value, 20), math.max(tall.value, 20)
-		holder.Size, rounding.CornerRadius = UDim2.fromOffset(width, height), UDim.new(0, math.min(height / 2, 26))
-		zoom.Scale = scale * math.max(lerp(0.4, 1, amount), 0.01)
-		local half = wide.target * scale / 2 + 6
-		local x = free.Width > half * 2 and math.clamp(center, free.Min.X + half, free.Max.X - half) or center
-		holder.Position = self:_onScreen(x, 6 * scale - (1 - amount) * 70)
-		holder.Visible = amount > 0.02
-		local open = math.clamp(opened.value, 0, 1)
-		compact.GroupTransparency, list.GroupTransparency = math.clamp(open * 2.5, 0, 1), 1 - math.clamp(open * 2 - 1, 0, 1)
-		compact.Visible, list.Visible = open < 0.5, open >= 0.5
+		local width, height = math.max(wide.value, HEIGHT), math.max(tall.value, HEIGHT)
+		pill.Size, rounding.CornerRadius = UDim2.fromOffset(width, height), UDim.new(0, math.min(height / 2, 28))
+		local out = math.clamp(split.value, 0, 1.2)
+		bubble.Position = UDim2.new(0.5, width / 2 - HEIGHT / 2 + out * (HEIGHT + 7), 0, 0)
+		bubble.Visible = split.value > 0.03
+		zoom.Scale = scale
+		local half = wide.target * scale / 2 + 8
+		local x = center
+		if free.Width > half * 2 then x = math.clamp(center, free.Min.X + half, free.Max.X - half) end
+		local top = math.max((free.Height - HEIGHT * scale) / 2, 6)
+		root.Position = self:_onScreen(x, top - (1 - math.min(shown.value, 1)) * (HEIGHT + top + 30))
+		root.Visible = shown.value > 0.02
 	end
-	shown, opened = newSpring(0, 0.42, 0.7, draw), newSpring(0, 0.4, 0.8, draw)
-	wide, tall = newSpring(120, 0.42, 0.66, draw, 0.05), newSpring(HEIGHT, 0.42, 0.66, draw, 0.05)
+	shown = newSpring(0, 0.5, 0.72, draw)
+	wide, tall = newSpring(HEIGHT, 0.45, 0.72, draw, 0.05), newSpring(HEIGHT, 0.45, 0.76, draw, 0.05)
+	split = newSpring(0, 0.45, 0.68, draw)
 	self:_connect(workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"), function()
 		measure()
 		draw()
 	end)
 	local function detailOf(item)
+		if item.paused then return "Paused" end
 		if item.Text then return self:Translate(item.Text) end
-		local passed = math.floor(os.clock() - item.started)
+		local passed = math.floor((item.elapsed or 0) + os.clock() - item.started)
 		if passed >= 3600 then return string.format("%d:%02d:%02d", passed // 3600, passed // 60 % 60, passed % 60) end
 		return string.format("%d:%02d", passed // 60, passed % 60)
 	end
-	local function buildCompact(item)
-		local title, detail = self:Translate(item.Title), detailOf(item)
-		local titleWidth = math.min(textWidth(title, 14, SEMIBOLD), 190) + 2
-		local detailWidth = textWidth(item.Text and detail or (string.gsub(detail, "%d", "0")), 13) + 4
-		compact:ClearAllChildren()
-		table.clear(island.clocks)
-		self:_tile(item.Icon or "circle", item.Color or self.Theme.Accent, 26, {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 8, 0.5, 0)}, compact)
-		self:_text({Text = title, FontFace = font(SEMIBOLD), TextSize = 14, Position = UDim2.fromOffset(42, 0), Size = UDim2.new(0, titleWidth, 1, 0)}, WHITE, compact)
-		local label = self:_text({Text = detail, TextSize = 13, Position = UDim2.fromOffset(50 + titleWidth, 0), Size = UDim2.new(0, detailWidth, 1, 0)}, GREY, compact)
-		if not item.Text then table.insert(island.clocks, {label, item}) end
-		local width = 64 + titleWidth + detailWidth
-		if item.flash or #island.order < 2 then return width end
-		local badge = self:_bind(create("Frame", {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, width - 6, 0.5, 0), Size = UDim2.fromOffset(28, 20)}, compact), "BackgroundColor3", BUTTON)
-		corner(badge)
-		self:_text({Text = "+" .. #island.order - 1, FontFace = font(SEMIBOLD), TextSize = 12, TextXAlignment = Enum.TextXAlignment.Center, Size = UDim2.fromScale(1, 1)}, WHITE, badge)
-		return width + 32
+	local function isSwitch(id) return type(id) == "table" and id.Kind == "Switch" end
+	local function toggle()
+		if #island.order == 0 then return end
+		island.open = not island.open
+		island.refresh()
 	end
-	local function buildList()
-		list:ClearAllChildren()
-		table.clear(island.clocks)
-		local count = math.min(#island.order, 5)
-		for index = 1, count do
-			local item = island.order[#island.order - index + 1]
-			local row = create("Frame", {BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 6 + (index - 1) * LINE), Size = UDim2.new(1, 0, 0, LINE)}, list)
-			self:_tile(item.Icon or "circle", item.Color or self.Theme.Accent, 32, {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 14, 0.5, 0)}, row)
-			self:_text({Text = item.Title, FontFace = font(SEMIBOLD), TextSize = 14, Position = UDim2.fromOffset(58, 7), Size = UDim2.new(1, -112, 0, 18)}, WHITE, row)
-			local label = self:_text({Text = detailOf(item), TextSize = 12, Position = UDim2.fromOffset(58, 25), Size = UDim2.new(1, -112, 0, 16)}, GREY, row)
-			if not item.Text then table.insert(island.clocks, {label, item}) end
-			if item.Stop then
-				local stop = self:_bind(create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, -30, 0.5, 0), Size = UDim2.fromOffset(32, 32)}, row), "BackgroundColor3", BUTTON)
-				corner(stop)
-				self:_icon("x", 15, WHITE, {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5)}, stop)
-				self:_pressable(stop, 0.12, function() fire(item.Stop) end)
-			end
+	local function pause(item)
+		local element = item.id
+		if item.paused then
+			item.paused, item.started = false, os.clock()
+			element:Set(true)
+		else
+			item.paused, item.elapsed = true, (item.elapsed or 0) + os.clock() - item.started
+			element.Pausing = true
+			element:Set(false)
+			element.Pausing = nil
 		end
-		return 300, count * LINE + 12
+		self:_record(element)
+		island.refresh()
+	end
+	local function newView(item)
+		local view = {parts = {}}
+		local tile = create("CanvasGroup", {BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(36, 36), ZIndex = 5}, root)
+		local size = create("UIScale", {}, tile)
+		self:_tile(item.Icon or "circle", item.Color or self.Theme.Accent, 34, {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5)}, tile)
+		local title = self:_text({FontFace = font(SEMIBOLD), TextSize = 14, Size = UDim2.fromOffset(150, 18), ZIndex = 4}, WHITE, root)
+		local detail = self:_text({FontFace = font(SEMIBOLD), TextSize = 13, Size = UDim2.fromOffset(110, 16), ZIndex = 4}, function() return (item.Color or self.Theme.Accent):Lerp(Color3.new(1, 1, 1), 0.25) end, root)
+		local function button(callback)
+			local frame = create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(32, 32), BackgroundColor3 = hex("2C2C2E"), Visible = false, ZIndex = 8}, root)
+			corner(frame)
+			local icon = create("ImageLabel", {BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(15, 15)}, frame)
+			self:_pressable(frame, 0.14, callback)
+			return frame, icon
+		end
+		view.main, view.mainIcon = button(function()
+			local current = view.item
+			if isSwitch(current.id) then pause(current) else fire(current.Stop) end
+		end)
+		view.side, view.sideIcon = button(function()
+			local current = view.item
+			if current.paused then return island.set(current.id, nil) end
+			island.top = island.top ~= current.Title and current.Title or nil
+			self:SetStart("islandTop", island.top)
+			island.refresh()
+		end)
+		view.tile, view.title, view.detail = tile, title, detail
+		local function spring(start, apply)
+			local result = newSpring(start, 0.42, 0.78, apply, 0.01)
+			apply(start)
+			return result
+		end
+		local at = {ix = 0, iy = HEIGHT / 2, is = 0.3, ia = 0, tx = 0, ty = 10, dx = 0, dy = 10, ta = 0, ba = 0, by = HEIGHT / 2}
+		local function place()
+			tile.Position, size.Scale = UDim2.new(0.5, at.ix, 0, at.iy), math.max(at.is, 0.01)
+			tile.GroupTransparency = 1 - math.clamp(at.ia, 0, 1)
+			title.Position, detail.Position = UDim2.new(0.5, at.tx, 0, at.ty), UDim2.new(0.5, at.dx, 0, at.dy)
+			title.TextTransparency, detail.TextTransparency = 1 - math.clamp(at.ta, 0, 1), 1 - math.clamp(at.ta, 0, 1)
+			view.main.Position, view.side.Position = UDim2.new(0.5, WIDE / 2 - 30, 0, at.by), UDim2.new(0.5, WIDE / 2 - 68, 0, at.by)
+			local visible = at.ba > 0.5
+			view.main.Visible, view.side.Visible = visible and view.canMain, visible and view.canSide
+		end
+		view.springs = {}
+		for name, value in pairs(at) do
+			view.springs[name] = spring(value, function(new)
+				at[name] = new
+				place()
+			end)
+		end
+		function view.to(goal)
+			for name, value in pairs(goal) do view.springs[name]:To(value) end
+		end
+		function view.destroy()
+			for _, object in ipairs({tile, title, detail, view.main, view.side}) do object:Destroy() end
+			for _, each in pairs(view.springs) do each:Stop() end
+		end
+		return view
+	end
+	local function sorted()
+		local list = {}
+		for index = #island.order, 1, -1 do
+			local item = island.order[index]
+			item.rank = (item.Title == island.top and 0 or item.paused and 2 or 1) * 1000 - index
+			table.insert(list, item)
+		end
+		table.sort(list, function(a, b) return a.rank < b.rank end)
+		if island.flash and not island.open then table.insert(list, 1, island.flash) end
+		return list
 	end
 	function island.refresh()
-		local item = island.flash or island.order[#island.order]
-		local visible = item ~= nil and not self.IslandOff and not self.Destroyed
+		local list = sorted()
+		local visible = #list > 0 and not self.IslandOff and not self.Destroyed and (not self.IslandWhenHidden or self.Minimized == true)
 		if #island.order == 0 or not visible then island.open = false end
-		local version = {}
-		island.version = version
+		local seen = {}
+		local count = math.min(#list, 5)
+		local first = list[1]
+		local width = HEIGHT
+		if island.open then
+			width = WIDE
+		elseif first then
+			width = math.clamp(math.ceil(textWidth(self:Translate(first.Title), 14, SEMIBOLD) + textWidth(string.gsub(detailOf(first), "%d", "0"), 13, SEMIBOLD)) + 82, 190, 330)
+		end
+		for index, item in ipairs(list) do
+			local view = island.views[item.key]
+			if not view then
+				view = newView(item)
+				island.views[item.key] = view
+			end
+			view.item, seen[item.key] = item, true
+			view.title.Text = self:Translate(item.Title)
+			view.detail.Text = detailOf(item)
+			view.canMain = isSwitch(item.id) or item.Stop ~= nil
+			view.canSide = item.id ~= nil
+			view.mainIcon.Image = Library:GetIcon(not isSwitch(item.id) and "x" or item.paused and "play" or "pause") or ""
+			view.sideIcon.Image = Library:GetIcon(item.paused and "x" or "star") or ""
+			view.sideIcon.ImageColor3 = not item.paused and item.Title == island.top and hex("FFCC00") or Color3.new(1, 1, 1)
+			local faded = item.paused and 0.45 or 1
+			if island.open and index <= count then
+				local y = 8 + (index - 1) * LINE
+				view.detail.TextXAlignment = Enum.TextXAlignment.Left
+				view.to({ix = -WIDE / 2 + 31, iy = y + LINE / 2, is = 1, ia = faded, tx = -WIDE / 2 + 57, ty = y + 7, dx = -WIDE / 2 + 57, dy = y + 27, ta = 1, ba = 1, by = y + LINE / 2})
+			elseif not island.open and index == 1 then
+				view.detail.TextXAlignment = Enum.TextXAlignment.Right
+				view.to({ix = -width / 2 + 19, iy = HEIGHT / 2, is = 0.74, ia = faded, tx = -width / 2 + 40, ty = 10, dx = width / 2 - 124, dy = 11, ta = 1, ba = 0, by = HEIGHT / 2})
+			else
+				local beside = not island.open and index == 2 and not island.flash
+				view.to({ix = width / 2 + (beside and HEIGHT / 2 + 7 or -HEIGHT / 2), iy = HEIGHT / 2, is = beside and 0.74 or 0.4, ia = beside and faded or 0, ta = 0, ba = 0})
+			end
+		end
+		for key, view in pairs(island.views) do
+			if not seen[key] then
+				island.views[key] = nil
+				view.to({is = 0.2, ia = 0, ta = 0, ba = 0})
+				task.delay(0.3, view.destroy)
+			end
+		end
 		if visible then
-			task.spawn(function()
-				local width, height
-				if island.open then width, height = buildList() else width, height = buildCompact(item), HEIGHT end
-				if island.version ~= version or self.Destroyed then return end
-				if not island.showing then
-					wide:Snap(width)
-					tall:Snap(height)
-				end
-				island.showing = true
-				wide:To(width)
-				tall:To(height)
-				shown:To(1, 0.42, 0.7)
-				opened:To(island.open and 1 or 0)
-			end)
-		elseif island.showing then
-			island.showing = false
-			shown:To(0, 0.32, 1)
-			opened:To(0)
+			if not island.showing then
+				wide:Snap(width)
+				tall:Snap(HEIGHT)
+			end
+			wide:To(width)
+			tall:To(island.open and 16 + count * LINE or HEIGHT)
+			split:To(not island.open and not island.flash and #list > 1 and 1 or 0)
+		end
+		if visible ~= island.showing then
+			island.showing = visible
+			if visible then shown:To(1, 0.5, 0.72) else shown:To(0, 0.34, 1) end
 		end
 		if island.ticking or #island.order == 0 then return end
 		island.ticking = true
 		task.spawn(function()
 			while #island.order > 0 and not self.Destroyed do
-				if island.showing then
-					for _, clock in ipairs(island.clocks) do clock[1].Text = detailOf(clock[2]) end
-				end
+				for _, view in pairs(island.views) do view.detail.Text = detailOf(view.item) end
 				task.wait(1)
 			end
 			island.ticking = false
 		end)
 	end
+	local serial = 0
 	function island.set(id, item)
 		local index
 		for spot, current in ipairs(island.order) do if current.id == id then index = spot end end
 		if item then
-			item.id, item.started = id, index and island.order[index].started or os.clock()
+			local old = index and island.order[index]
+			serial += 1
+			item.id, item.key = id, old and old.key or serial
+			item.started = old and not old.paused and old.started or os.clock()
+			item.elapsed = old and old.elapsed
 			island.order[index or #island.order + 1] = item
 		elseif index then
 			table.remove(island.order, index)
@@ -4593,29 +5134,32 @@ function Window:_buildIsland()
 		end
 		island.refresh()
 	end
+	function island.has(id)
+		for _, item in ipairs(island.order) do if item.id == id then return item end end
+	end
 	function island.say(item)
-		item.flash = true
+		item.key, item.started = "flash", os.clock()
+		local old = island.views.flash
+		if old then
+			island.views.flash = nil
+			old.destroy()
+		end
 		island.flash = item
-		if not island.open then island.refresh() end
+		island.refresh()
 		task.delay(1.8, function()
 			if island.flash ~= item then return end
 			island.flash = nil
-			if not island.open then island.refresh() end
+			if not self.Destroyed then island.refresh() end
 		end)
 	end
-	local moved = 0
-	self:_drag(holder, function()
-		moved = 0
-		shown:To(1.06, 0.25, 0.6)
-	end, function(delta) moved = math.max(moved, delta.Magnitude) end, function()
-		shown:To(island.showing and 1 or 0, 0.4, 0.5)
-		if moved < 14 and #island.order > 0 then
-			island.open = not island.open
-			island.refresh()
-		end
-	end)
+	self:_connect(pill.Activated, toggle)
+	self:_connect(bubble.Activated, toggle)
 	self.Island = island
 	return island
+end
+function Window:_settingsTab()
+	if not self.SettingsTab then self.SettingsTab = self:Tab({Title = "Settings", Icon = "settings"}) end
+	return self.SettingsTab
 end
 function Window:SetStatus(id, options)
 	if self.Destroyed or not self.Island and not options then return end
@@ -4633,14 +5177,11 @@ function Window:_follow(element)
 	local options, tab = element.Options, element.Section.Tab
 	if element.Value == element.Followed then return end
 	element.Followed = element.Value
-	if not element.Value then return self:SetStatus(element, nil) end
-	self:SetStatus(element, {
-		Title = type(options.Status) == "string" and options.Status or options.Title, Icon = options.Icon or tab.Icon, Color = options.Color or tab.Color,
-		Stop = function()
-			element:Set(false)
-			self:_record(element)
-		end,
-	})
+	if not element.Value then
+		if element.Pausing then return end
+		return self:SetStatus(element, nil)
+	end
+	self:SetStatus(element, {Title = type(options.Status) == "string" and options.Status or options.Title, Icon = options.Icon or tab.Icon, Color = options.Color or tab.Color})
 end
 local Share = {Start = "PROTON1-"}
 function Share.encode(text)

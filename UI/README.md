@@ -77,8 +77,8 @@ Solar has six styles: `bold`, `bold-duotone`, `broken`, `line-duotone`, `linear`
 | `Window:Minimize(boolean)` | Minimizes or opens the menu |
 | `Window:SetTheme(name)`, `SetAccent(color)` | Changes the look |
 | `Window:SetLiquidGlass(boolean)`, `SetTinted(boolean)`, `SetQuality(name)` | Changes the effects |
-| `Window:AddConfigTab()` | Adds auto save, configs, sharing, macros and the island switch |
-| `Window:AddAppearanceTab()` | Adds theme, accent, language and effects |
+| `Window:AddConfigTab()` | Adds auto save, configs, sharing, macros and island options to the Settings tab |
+| `Window:AddAppearanceTab()` | Adds theme, accent, language and effects to the Settings tab |
 | `Window:Destroy()` | Closes the menu |
 
 `Window.OnDestroy` can be set to a function that runs when the menu closes. `Window.Destroyed` and `Window.Minimized` tell you its state. `Window.Flags` holds every control by its flag.
@@ -266,6 +266,10 @@ Window:SetStatus("kills", nil)
 ```
 
 Without `Text` it shows how long it has been running. `Stop` adds an X button to the opened list. Call it again with the same id to update it.
+
+Tap the island to open it. A second running item sits in a small bubble beside it. Switches with `Status` get a pause button that turns them off but keeps them in the list so they can be resumed, and a star button that pins them as the top priority. Paused items show `Paused` instead of counting up.
+
+Under Settings, Dynamic Island, turn on **Only When Minimized** to hide the island while the menu is open. All settings, configs, sharing, macros and appearance live together in the Settings tab.
 
 ## Saving and sharing
 
